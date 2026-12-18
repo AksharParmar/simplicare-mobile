@@ -5,6 +5,7 @@ import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } fro
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useAuth } from "../../lib/auth-context";
 import { requestPermissions } from "../../lib/notifications";
+import { LegalFooter } from "../../src/components/feature/LegalFooter";
 import { ForestBackground } from "../../src/components/layout/ForestBackground";
 import { NavHeader } from "../../src/components/layout/NavHeader";
 import { Button } from "../../src/components/primitives/Button";
@@ -18,6 +19,7 @@ export default function LocalSetupScreen() {
   const [continuing, setContinuing] = useState(false);
 
   const onContinue = async () => {
+    if (continuing || !name.trim()) return;
     setContinuing(true);
     try {
       // Ask for notifications while we're still on this screen (more contextual
@@ -43,6 +45,7 @@ export default function LocalSetupScreen() {
         >
           <ScrollView
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
             contentContainerStyle={{ paddingHorizontal: 26, paddingTop: 24, paddingBottom: 40, flexGrow: 1 }}
           >
             <NavHeader light onBack={() => router.back()} />
@@ -60,7 +63,7 @@ export default function LocalSetupScreen() {
                   marginTop: 12,
                 }}
               >
-                Your medications stay on this device. You can sync to the cloud anytime from Profile.
+                Your medications stay on this device. You can sync to the cloud anytime from the You tab.
               </Text>
 
               <View style={{ marginTop: 30 }}>
@@ -72,6 +75,9 @@ export default function LocalSetupScreen() {
                   placeholder="e.g. Akshar"
                   autoCapitalize="words"
                   textContentType="givenName"
+                  autoComplete="name-given"
+                  returnKeyType="done"
+                  onSubmitEditing={onContinue}
                 />
               </View>
             </View>
@@ -80,7 +86,12 @@ export default function LocalSetupScreen() {
               <Button onPress={onContinue} loading={continuing} disabled={!name.trim()}>
                 Continue
               </Button>
-              <Pressable onPress={() => router.replace("/(auth)/sign-up" as never)} hitSlop={6}>
+              {/* Pushed, not replaced, so Back returns here rather than to the splash. */}
+              <Pressable
+                onPress={() => router.push("/(auth)/sign-up" as never)}
+                hitSlop={6}
+                accessibilityRole="link"
+              >
                 <Text
                   style={{
                     fontFamily: font.regular,
@@ -92,6 +103,7 @@ export default function LocalSetupScreen() {
                   or create an account for cloud sync
                 </Text>
               </Pressable>
+              <LegalFooter consent style={{ marginTop: 8 }} />
             </View>
           </ScrollView>
         </KeyboardAvoidingView>

@@ -1,30 +1,46 @@
-// Transparent '+' modal — routes to Scan or manual add.
+// Transparent '+' modal — manual add, as a floating bottom sheet.
 import { BlurView } from "expo-blur";
-import { useRouter } from "expo-router";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
+  type ScrollViewInstance,
   StyleSheet,
   Text,
+  type TextInputInstance,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { GestureDetector } from "react-native-gesture-handler";
+import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../lib/auth-context";
 import { scheduleMedReminder } from "../lib/notifications";
 import { useStore } from "../lib/store";
 import { DoseTimes } from "../src/components/feature/DoseTimes";
 import { type Freq, FrequencyPicker } from "../src/components/feature/FrequencyPicker";
 import { IntervalDaysField } from "../src/components/feature/IntervalDaysField";
+import { AnimatedModal, type CloseModal, SheetGrabber } from "../src/components/layout/AnimatedModal";
 import { Button } from "../src/components/primitives/Button";
 import { Field } from "../src/components/primitives/Field";
 import { Icon } from "../src/components/primitives/Icon";
 import { color, font, shadow } from "../src/theme/tokens";
-import { nextOccurrenceISO, resizeTimesForFreq } from "../src/utils/time";
+import { haptic } from "../src/utils/haptics";
+import { hasDuplicateTimes, nextOccurrenceISO, resizeTimesForFreq } from "../src/utils/time";
+
+// Conditional fields fade in/out while the fields below glide to make room.
+const layout = LinearTransition.springify().damping(24).stiffness(260);
+const fieldIn = FadeIn.duration(200);
+const fieldOut = FadeOut.duration(120);
 
 export default function QuickAdd() {
-  const router = useRouter();
+  const insets = useSafeAreaInsets();
+  const { height: windowH } = useWindowDimensions();
+  const bottomGap = Math.max(insets.bottom, 12);
+  // Keep the sheet clear of the status bar / Dynamic Island.
+  const maxSheetH = windowH - insets.top - 12 - bottomGap;
   const { user } = useAuth();
   const store = useStore();
   const [name, setName] = useState("");
@@ -36,22 +52,40 @@ export default function QuickAdd() {
   const [note, setNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const nameRef = useRef<TextInputInstance>(null);
+  const doseRef = useRef<TextInputInstance>(null);
+
+  // Any edit clears a stale validation message.
+  const edited = <T,>(set: (v: T) => void) => (v: T) => {
+    set(v);
+    setError(null);
+  };
 
   const onChangeFreq = (f: Freq) => {
     setFreq(f);
     setTimes((prev) => resizeTimesForFreq(prev, f));
+    setError(null);
   };
 
-  const close = () => router.back();
+  const fail = (msg: string) => {
+    haptic.error();
+    setError(msg);
+  };
 
-  const onSave = async () => {
+  const onSave = async (close: CloseModal) => {
     setError(null);
-    if (!user) return setError("You must be signed in.");
-    if (!name.trim() || !dose.trim()) return setError("Name and dosage are required.");
-    if (freq === "custom" && !customFreq.trim())
-      return setError("Describe the custom frequency.");
+    if (!user) return fail("You must be signed in.");
+    if (!name.trim() || !dose.trim()) {
+      // Bring the first empty field back into view.
+      scrollRef.current?.scrollTo({ y: 0, animated: true });
+      (name.trim() ? doseRef : nameRef).current?.focus();
+      return fail("Name and dosage are required.");
+    }
+    if (freq === "custom" && !customFreq.trim()) return fail("Describe the custom frequency.");
     if (times.some((t) => nextOccurrenceISO(t) === null))
-      return setError("Please set a valid time for each dose.");
+      return fail("Please set a valid time for each dose.");
+    if (hasDuplicateTimes(times)) return fail("Two doses are set to the same time.");
     const iso = nextOccurrenceISO(times[0])!;
 
     setSaving(true);
@@ -67,132 +101,168 @@ export default function QuickAdd() {
         note: note.trim() || undefined,
       });
       await scheduleMedReminder(created);
+      haptic.success();
+      setSaving(false);
       close();
     } catch (e) {
       const msg =
         e && typeof e === "object" && "message" in e
           ? String((e as { message: unknown }).message)
           : "Failed to save.";
-      setError(msg);
-    } finally {
+      fail(msg);
       setSaving(false);
     }
   };
 
   return (
-    <View style={styles.root}>
-      {/* Scrim — tappable to close. Sits behind the card. */}
-      <Pressable
-        onPress={close}
-        style={[StyleSheet.absoluteFill, { backgroundColor: color.forestScrim }]}
-      />
-
-      {/* Centered floating card. KAV lifts it above the keyboard. */}
-      <KeyboardAvoidingView
-        style={styles.centerWrap}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
-        pointerEvents="box-none"
-      >
-        <View style={[styles.card, shadow.glassLight]}>
-          <BlurView intensity={80} tint="light" style={StyleSheet.absoluteFill} />
-          <View style={[StyleSheet.absoluteFill, styles.cardFill]} />
-
-          <View style={styles.cardHeader}>
-            <Text style={styles.title}>Add a medication</Text>
-            <Pressable onPress={close} hitSlop={10}>
-              <Icon name="X" size={22} color={color.gray} />
-            </Pressable>
-          </View>
-
-          <ScrollView
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingBottom: 8 }}
+    <AnimatedModal variant="sheet" locked={saving}>
+      {({ close, dragGesture }) => (
+        // KAV lifts the sheet above the keyboard (both platforms draw
+        // edge-to-edge, so the keyboard overlaps rather than resizing).
+        <KeyboardAvoidingView
+          behavior="padding"
+          pointerEvents="box-none"
+          style={styles.shrink}
+        >
+          <View
+            style={[
+              styles.card,
+              shadow.glassLight,
+              { marginBottom: bottomGap, maxHeight: maxSheetH },
+            ]}
           >
-            <View style={{ gap: 14 }}>
-              <Field
-                label="Medication name"
-                value={name}
-                onChangeText={setName}
-                placeholder="e.g. Metformin"
-                autoCapitalize="words"
-              />
-              <Field
-                label="Dosage"
-                value={dose}
-                onChangeText={setDose}
-                placeholder="e.g. 500 mg, 1 tablet"
-              />
+            <BlurView intensity={80} tint="light" style={StyleSheet.absoluteFill} />
+            <View style={[StyleSheet.absoluteFill, styles.cardFill]} />
 
+            <GestureDetector gesture={dragGesture}>
               <View>
-                <Text style={styles.label}>Frequency</Text>
-                <FrequencyPicker value={freq} onChange={onChangeFreq} />
+                <SheetGrabber />
+                <View style={styles.cardHeader}>
+                  <Text style={styles.title}>Add a medication</Text>
+                  <Pressable
+                    onPress={() => close()}
+                    hitSlop={10}
+                    accessibilityRole="button"
+                    accessibilityLabel="Close"
+                  >
+                    <Icon name="X" size={22} color={color.gray} />
+                  </Pressable>
+                </View>
               </View>
+            </GestureDetector>
 
-              {freq === "custom" ? (
+            <ScrollView
+              ref={scrollRef}
+              style={styles.body}
+              keyboardShouldPersistTaps="handled"
+              keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
+              showsVerticalScrollIndicator={false}
+              contentContainerStyle={{ paddingBottom: 12 }}
+            >
+              <View style={{ gap: 14 }}>
                 <Field
-                  label="Custom frequency"
-                  value={customFreq}
-                  onChangeText={setCustomFreq}
-                  placeholder="e.g. Every 8 hours"
+                  label="Medication name"
+                  value={name}
+                  onChangeText={edited(setName)}
+                  placeholder="e.g. Metformin"
+                  autoCapitalize="words"
+                  autoCorrect={false}
+                  inputRef={nameRef}
+                  returnKeyType="next"
+                  submitBehavior="submit"
+                  onSubmitEditing={() => doseRef.current?.focus()}
                 />
-              ) : null}
+                <Field
+                  label="Dosage"
+                  value={dose}
+                  onChangeText={edited(setDose)}
+                  placeholder="e.g. 500 mg, 1 tablet"
+                  autoCorrect={false}
+                  inputRef={doseRef}
+                  returnKeyType="done"
+                />
 
-              {freq === "everyX" ? (
-                <IntervalDaysField value={intervalDays} onChange={setIntervalDays} />
-              ) : null}
+                <View>
+                  <Text style={styles.label}>Frequency</Text>
+                  <FrequencyPicker value={freq} onChange={onChangeFreq} />
+                </View>
 
-              <View>
-                <Text style={styles.label}>{times.length > 1 ? "Times" : "Time"}</Text>
-                <DoseTimes freq={freq} times={times} onChange={setTimes} />
+                {freq === "custom" ? (
+                  <Animated.View entering={fieldIn} exiting={fieldOut} layout={layout}>
+                    <Field
+                      label="Custom frequency"
+                      value={customFreq}
+                      onChangeText={edited(setCustomFreq)}
+                      placeholder="e.g. Every 8 hours"
+                    />
+                  </Animated.View>
+                ) : null}
+
+                {freq === "everyX" ? (
+                  <Animated.View entering={fieldIn} exiting={fieldOut} layout={layout}>
+                    <IntervalDaysField value={intervalDays} onChange={edited(setIntervalDays)} />
+                  </Animated.View>
+                ) : null}
+
+                <Animated.View layout={layout}>
+                  <Text style={styles.label}>{times.length > 1 ? "Times" : "Time"}</Text>
+                  <DoseTimes freq={freq} times={times} onChange={edited(setTimes)} />
+                </Animated.View>
+
+                <Animated.View layout={layout}>
+                  <Field
+                    label="Special instructions"
+                    value={note}
+                    onChangeText={edited(setNote)}
+                    placeholder="e.g. Take with food, avoid alcohol"
+                    multiline
+                    autoCapitalize="sentences"
+                  />
+                </Animated.View>
               </View>
+            </ScrollView>
 
-              <Field
-                label="Special instructions"
-                value={note}
-                onChangeText={setNote}
-                placeholder="e.g. Take with food, avoid alcohol"
-                multiline
-                autoCapitalize="sentences"
-              />
-
+            {/* Pinned under the scrolling fields so the primary action is
+                always on screen, however long the form gets. */}
+            <View style={styles.footer}>
               {error ? (
-                <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.danger }}>
+                <Animated.Text
+                  entering={fieldIn}
+                  exiting={fieldOut}
+                  accessibilityLiveRegion="polite"
+                  accessibilityRole="alert"
+                  style={styles.error}
+                >
                   {error}
-                </Text>
+                </Animated.Text>
               ) : null}
-
-              <Button onPress={onSave} loading={saving} style={{ marginTop: 4 }}>
+              <Button onPress={() => onSave(close)} loading={saving} haptic={null}>
                 Add medication
               </Button>
             </View>
-          </ScrollView>
-        </View>
-      </KeyboardAvoidingView>
-    </View>
+          </View>
+        </KeyboardAvoidingView>
+      )}
+    </AnimatedModal>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1 },
-  centerWrap: {
-    flex: 1,
-    justifyContent: "center",
-    paddingHorizontal: 16,
-  },
+  shrink: { flexShrink: 1 },
   card: {
-    borderRadius: 26,
+    flexShrink: 1,
+    marginHorizontal: 10,
+    borderRadius: 30,
     borderWidth: 1,
     borderColor: "rgba(255,255,255,0.85)",
     paddingHorizontal: 22,
-    paddingTop: 18,
+    paddingTop: 8,
     paddingBottom: 22,
     overflow: "hidden",
-    maxHeight: "90%",
   },
   cardFill: {
     backgroundColor: "rgba(255,255,255,0.88)",
-    borderRadius: 26,
+    borderRadius: 30,
   },
   cardHeader: {
     flexDirection: "row",
@@ -211,4 +281,9 @@ const styles = StyleSheet.create({
     color: color.gray,
     marginBottom: 7,
   },
+  // Takes only the height its fields need, shrinking (and scrolling) when
+  // the sheet would otherwise outgrow the screen.
+  body: { flexGrow: 0, flexShrink: 1 },
+  footer: { gap: 10, paddingTop: 10 },
+  error: { fontFamily: font.regular, fontSize: 13, color: color.danger },
 });

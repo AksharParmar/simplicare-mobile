@@ -1,6 +1,6 @@
 // Reminder / notification settings.
 import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
@@ -13,6 +13,7 @@ import {
   setShowMedNames,
 } from "../../lib/notifications";
 import { useStore } from "../../lib/store";
+import { useToast } from "../../src/components/feature/Toast";
 import { LightBackground } from "../../src/components/layout/LightBackground";
 import { NavHeader } from "../../src/components/layout/NavHeader";
 import { Icon } from "../../src/components/primitives/Icon";
@@ -24,7 +25,7 @@ export default function RemindersScreen() {
   const store = useStore();
   const [enabled, setEnabled] = useState(true);
   const [showNames, setShowNamesState] = useState(false);
-  const [status, setStatus] = useState<{ kind: "info" | "error"; msg: string } | null>(null);
+  const toast = useToast();
 
   useFocusEffect(
     useCallback(() => {
@@ -32,11 +33,6 @@ export default function RemindersScreen() {
       isShowMedNamesEnabled().then(setShowNamesState);
     }, [])
   );
-
-  const toast = (kind: "info" | "error", msg: string) => {
-    setStatus({ kind, msg });
-    setTimeout(() => setStatus(null), 2200);
-  };
 
   const onToggle = async (next: boolean) => {
     if (next) {
@@ -48,10 +44,16 @@ export default function RemindersScreen() {
       await setRemindersEnabled(true);
       setEnabled(true);
       try {
-        const meds = await store.meds.list();
-        await rescheduleAllReminders(meds);
-        toast("info", `Scheduled ${meds.length} reminder${meds.length === 1 ? "" : "s"}.`);
-      } catch (e) {
+        const count = await rescheduleAllReminders(await store.meds.list());
+        // A med can have several doses (and interval meds several dates), so
+        // count medications, not notifications.
+        toast(
+          "info",
+          count > 0
+            ? `Reminders on for ${count} medication${count === 1 ? "" : "s"}.`
+            : "Reminders on."
+        );
+      } catch {
         toast("error", "Couldn't schedule reminders.");
       }
     } else {
@@ -81,7 +83,7 @@ export default function RemindersScreen() {
     <LightBackground>
       <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
         <ScrollView
-          contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 130 }}
+          contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 56 }}
           showsVerticalScrollIndicator={false}
         >
           <NavHeader title="Reminders" onBack={() => router.back()} />
@@ -162,19 +164,6 @@ export default function RemindersScreen() {
             </Text>
           </View>
 
-          {status ? (
-            <Text
-              style={{
-                fontFamily: font.regular,
-                fontSize: 13,
-                color: status.kind === "error" ? color.danger : color.teal,
-                marginTop: 18,
-                textAlign: "center",
-              }}
-            >
-              {status.msg}
-            </Text>
-          ) : null}
         </ScrollView>
       </SafeAreaView>
     </LightBackground>

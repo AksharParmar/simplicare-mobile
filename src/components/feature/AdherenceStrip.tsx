@@ -1,3 +1,4 @@
+import dayjs from "dayjs";
 import { Pressable, Text, View } from "react-native";
 import { color, font } from "../../theme/tokens";
 import { GlassCard } from "../primitives/GlassCard";
@@ -5,12 +6,16 @@ import { Icon } from "../primitives/Icon";
 import { Pill } from "../primitives/Pill";
 import { SectionLabel } from "../primitives/SectionLabel";
 
-export type DayState = "taken" | "missed" | "today" | "upcoming";
+// "none" = nothing was scheduled that day (e.g. before any med existed), so it
+// is neither taken nor missed. Today shows "taken" once all its doses are.
+export type DayState = "taken" | "missed" | "today" | "upcoming" | "none";
 
 type Props = {
   percent: number;
   streakDays: number;
   weekStates: DayState[];
+  // Which column is today, so its label stays highlighted even once "taken".
+  todayIdx?: number;
   weekLabels?: string[];
   onPress?: () => void;
 };
@@ -20,15 +25,33 @@ type Props = {
 // shifts the "today" marker onto the wrong column.
 const DEFAULT_LABELS = ["S", "M", "T", "W", "T", "F", "S"];
 
+const STATE_WORDS: Record<DayState, string> = {
+  taken: "all taken",
+  missed: "missed",
+  today: "today",
+  upcoming: "upcoming",
+  none: "nothing scheduled",
+};
+
 export function AdherenceStrip({
   percent,
   streakDays,
   weekStates,
+  todayIdx,
   weekLabels = DEFAULT_LABELS,
   onPress,
 }: Props) {
+  const summary = weekLabels
+    .map((_, i) => `${dayjs().day(i).format("dddd")}: ${STATE_WORDS[weekStates[i] ?? "upcoming"]}`)
+    .join(", ");
   return (
-    <Pressable onPress={onPress}>
+    <Pressable
+      onPress={onPress}
+      disabled={!onPress}
+      accessibilityRole="button"
+      accessibilityLabel={`This week, ${percent}% on track, ${streakDays}-day streak. ${summary}`}
+      accessibilityHint="Opens the adherence calendar"
+    >
       <GlassCard variant="glassLight" style={{ padding: 18, marginTop: 18 }}>
         <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}>
           <View>
@@ -53,10 +76,12 @@ export function AdherenceStrip({
                 : s === "missed"
                   ? "rgba(0,0,0,0.07)"
                   : "transparent";
-            const borderWidth = s === "today" ? 2 : s === "upcoming" ? 1.5 : 0;
+            const isToday = i === todayIdx || s === "today";
+            const borderWidth = s === "today" ? 2 : s === "upcoming" ? 1.5 : s === "none" ? 1 : 0;
             const borderStyle = s === "upcoming" ? "dashed" : "solid";
-            const borderC = s === "today" ? color.teal : "rgba(0,0,0,0.18)";
-            const labelColor = s === "today" ? color.teal : color.gray;
+            const borderC =
+              s === "today" ? color.teal : s === "none" ? color.hairline : "rgba(0,0,0,0.18)";
+            const labelColor = isToday ? color.teal : color.gray;
             return (
               <View key={i} style={{ alignItems: "center", gap: 7 }}>
                 <Text
@@ -64,7 +89,7 @@ export function AdherenceStrip({
                     fontFamily: font.regular,
                     fontSize: 11,
                     color: labelColor,
-                    fontWeight: s === "today" ? "600" : "400",
+                    fontWeight: isToday ? "600" : "400",
                   }}
                 >
                   {d}

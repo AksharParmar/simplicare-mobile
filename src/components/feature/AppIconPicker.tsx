@@ -26,6 +26,9 @@ export function AppIconPicker({ selected, onSelect }: Props) {
             <Pressable
               key={key}
               onPress={() => onSelect(key)}
+              accessibilityRole="button"
+              accessibilityLabel={`${APP_ICON_LABELS[key]} app icon`}
+              accessibilityState={{ selected: isOn }}
               style={({ pressed }) => [
                 styles.tile,
                 isOn && styles.tileOn,

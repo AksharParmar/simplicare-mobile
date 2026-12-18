@@ -1,102 +1,201 @@
-import { useRouter, useSegments } from "expo-router";
-import { Platform, Pressable, Text, View } from "react-native";
+import { useIsFocused, useRouter } from "expo-router";
+import type { BottomTabBarProps } from "expo-router/tabs";
+import { useEffect, useState } from "react";
+import { Platform, Pressable, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
+  interpolateColor,
+  type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withSpring,
 } from "react-native-reanimated";
+import { useAuth } from "../../../lib/auth-context";
+import { usePressScale } from "../../hooks/usePressScale";
+import { pressScale, spring } from "../../theme/motion";
 import { color, font, shadow } from "../../theme/tokens";
-import { getAddAction } from "../../utils/profile-prefs";
+import { haptic } from "../../utils/haptics";
+import {
+  type AddAction,
+  defaultAddAction,
+  getSavedAddAction,
+  peekSavedAddAction,
+  subscribeAddAction,
+} from "../../utils/profile-prefs";
+import { setToastBottomClearance } from "../feature/Toast";
 import { GlassCard } from "../primitives/GlassCard";
 import { Icon, type IconName } from "../primitives/Icon";
 
 type TabKey = "home" | "medications" | "ai-chat" | "profile";
 
-type Tab = {
-  key: TabKey;
-  label: string;
-  icon: IconName;
-  path: string;
-};
-
-const TABS: Tab[] = [
-  { key: "home", label: "Home", icon: "Home", path: "/(app)/home" },
-  { key: "medications", label: "Meds", icon: "Pill", path: "/(app)/medications" },
-  { key: "ai-chat", label: "AI", icon: "Sparkles", path: "/(app)/ai-chat" },
-  { key: "profile", label: "You", icon: "User", path: "/(app)/profile" },
+const TABS: { key: TabKey; label: string; icon: IconName }[] = [
+  { key: "home", label: "Home", icon: "Home" },
+  { key: "medications", label: "Meds", icon: "Pill" },
+  { key: "ai-chat", label: "AI", icon: "Sparkles" },
+  { key: "profile", label: "You", icon: "User" },
 ];
 
 const BAR_HEIGHT = 74;
 const FAB_SIZE = 66;
+const BAR_PAD = 8;
+const FAB_GAP = FAB_SIZE + 6;
+const PILL_H = 54;
+const PILL_INSET = 4;
 
-function segmentToTab(segments: string[]): TabKey | null {
-  const last = segments.find((s) => !s.startsWith("("));
-  if (!last) return null;
-  if (last === "home") return "home";
-  if (last === "medications" || last === "medication") return "medications";
-  if (last === "ai-chat") return "ai-chat";
-  if (last === "profile") return "profile";
-  return null;
+// Slot i's left edge inside the bar (two tabs, the FAB gap, two tabs).
+function slotX(i: number, slotW: number) {
+  "worklet";
+  return BAR_PAD + i * slotW + (i >= 2 ? FAB_GAP : 0);
 }
 
-function useJelly(squish = 0.85) {
-  const scale = useSharedValue(1);
-  const style = useAnimatedStyle(() => ({
-    transform: [{ scale: scale.value }],
-  }));
-  const onPressIn = () => {
-    scale.value = withSpring(squish, { damping: 12, stiffness: 320, mass: 0.5 });
-  };
-  const onPressOut = () => {
-    scale.value = withSpring(1, { damping: 6, stiffness: 180, mass: 0.7 });
-  };
-  return { style, onPressIn, onPressOut };
+// Keeps the "+" destination in memory so the press navigates immediately.
+// Without an explicit choice, guests get Manual (they can't scan).
+function useAddAction(): AddAction {
+  const { isLocal } = useAuth();
+  const [saved, setSaved] = useState<AddAction | null>(peekSavedAddAction);
+  useEffect(() => {
+    getSavedAddAction().then(setSaved);
+    return subscribeAddAction(setSaved);
+  }, []);
+  return saved ?? defaultAddAction(isLocal);
 }
 
 function TabItem({
-  tab,
+  label,
+  icon,
+  slot,
+  pos,
   active,
   onPress,
+  onLongPress,
 }: {
-  tab: Tab;
+  label: string;
+  icon: IconName;
+  slot: number;
+  pos: SharedValue<number>;
   active: boolean;
   onPress: () => void;
+  onLongPress: () => void;
 }) {
-  const jelly = useJelly(0.82);
+  const press = usePressScale(pressScale.icon);
+  const lift = useAnimatedStyle(() => {
+    const near = Math.max(0, 1 - Math.abs(pos.value - slot));
+    return { transform: [{ translateY: -1.5 * near }, { scale: 1 + 0.04 * near }] };
+  });
+  const labelStyle = useAnimatedStyle(() => {
+    const near = Math.max(0, 1 - Math.abs(pos.value - slot));
+    return { color: interpolateColor(near, [0, 1], [color.gray, color.teal]) };
+  });
   const tint = active ? color.teal : color.gray;
+
   return (
-    <Animated.View style={[{ flex: 1, alignItems: "center" }, jelly.style]}>
+    <Animated.View style={[{ flex: 1, alignItems: "center" }, press.style]}>
       <Pressable
-        onPressIn={jelly.onPressIn}
-        onPressOut={jelly.onPressOut}
+        onPressIn={press.onPressIn}
+        onPressOut={press.onPressOut}
         onPress={onPress}
+        onLongPress={onLongPress}
         hitSlop={6}
-        style={{ alignItems: "center", justifyContent: "center", paddingVertical: 6, gap: 3 }}
+        accessibilityRole="tab"
+        accessibilityState={{ selected: active }}
+        accessibilityLabel={label}
+        style={{ alignItems: "center", justifyContent: "center", height: PILL_H, width: "100%" }}
       >
-        <Icon name={tab.icon} size={22} color={tint} strokeWidth={active ? 2.1 : 1.8} />
-        <Text style={{ fontFamily: font.medium, fontSize: 10, color: tint }}>{tab.label}</Text>
+        <Animated.View style={[{ alignItems: "center", gap: 3 }, lift]}>
+          <Icon name={icon} size={22} color={tint} strokeWidth={active ? 2.1 : 1.8} />
+          <Animated.Text style={[{ fontFamily: font.medium, fontSize: 10 }, labelStyle]}>
+            {label}
+          </Animated.Text>
+        </Animated.View>
       </Pressable>
     </Animated.View>
   );
 }
 
-export function FloatingTabBar() {
+export function FloatingTabBar({ state, emitter, navigateToTab }: BottomTabBarProps) {
   const router = useRouter();
-  const segments = useSegments();
-  const active = segmentToTab(segments as string[]);
   const insets = useSafeAreaInsets();
+  const addAction = useAddAction();
+  const fab = usePressScale(pressScale.icon);
 
-  const fab = useJelly(0.88);
+  const focusedName = state.routes[state.index]?.name;
+  const activeSlot = Math.max(
+    0,
+    TABS.findIndex((t) => t.key === focusedName)
+  );
+
+  // Sliding highlight pill behind the active tab.
+  const [barW, setBarW] = useState(0);
+  const slotW = barW > 0 ? (barW - BAR_PAD * 2 - FAB_GAP) / 4 : 0;
+  const pos = useSharedValue(activeSlot);
+  const width = useSharedValue(slotW);
+  useEffect(() => {
+    width.set(slotW);
+  }, [slotW, width]);
+  useEffect(() => {
+    pos.set(withSpring(activeSlot, spring.snappy));
+  }, [activeSlot, pos]);
+
+  const pillStyle = useAnimatedStyle(() => {
+    // Between two slots the FAB gap sits in the way; interpolate x through it.
+    const lo = Math.floor(pos.value);
+    const hi = Math.min(3, lo + 1);
+    const t = pos.value - lo;
+    const x = slotX(lo, width.value) * (1 - t) + slotX(hi, width.value) * t;
+    return {
+      opacity: width.value > 0 ? 1 : 0,
+      width: Math.max(0, width.value - PILL_INSET * 2),
+      transform: [{ translateX: x + PILL_INSET }],
+    };
+  });
 
   // Android is edge-to-edge, so a 3-button system nav bar (~48dp, e.g. on
   // Samsung) overlaps a fixed bottom offset — float above the inset there.
   // iOS keeps the original fixed offset.
   const bottomOffset = Platform.OS === "android" ? Math.max(24, insets.bottom + 12) : 24;
 
+  // Toasts float above the bar while the tabs are on screen (not while a
+  // detail/settings page is pushed over them).
+  const tabsFocused = useIsFocused();
+  useEffect(() => {
+    if (!tabsFocused) return;
+    setToastBottomClearance(bottomOffset + BAR_HEIGHT);
+    return () => setToastBottomClearance(0);
+  }, [tabsFocused, bottomOffset]);
+
+  const onTab = (key: TabKey) => {
+    const route = state.routes.find((r) => r.name === key);
+    if (!route) return;
+    const focused = route.name === focusedName;
+    const event = emitter.emit({ type: "tabPress", target: route.key, canPreventDefault: true });
+    if (!focused && !event.defaultPrevented) {
+      haptic.selection();
+      navigateToTab(route.key);
+    }
+  };
+
+  const onLongTab = (key: TabKey) => {
+    const route = state.routes.find((r) => r.name === key);
+    if (route) emitter.emit({ type: "tabLongPress", target: route.key });
+  };
+
+  const tabItem = (i: number) => (
+    <TabItem
+      key={TABS[i].key}
+      label={TABS[i].label}
+      icon={TABS[i].icon}
+      slot={i}
+      pos={pos}
+      active={i === activeSlot && TABS[i].key === focusedName}
+      onPress={() => onTab(TABS[i].key)}
+      onLongPress={() => onLongTab(TABS[i].key)}
+    />
+  );
+
   return (
     <View
       pointerEvents="box-none"
+      accessibilityRole="tablist"
       style={{
         position: "absolute",
         left: 16,
@@ -113,30 +212,32 @@ export function FloatingTabBar() {
           height: BAR_HEIGHT,
           flexDirection: "row",
           alignItems: "center",
-          paddingHorizontal: 8,
+          paddingHorizontal: BAR_PAD,
         }}
       >
-        <TabItem
-          tab={TABS[0]}
-          active={active === TABS[0].key}
-          onPress={() => router.push(TABS[0].path as never)}
-        />
-        <TabItem
-          tab={TABS[1]}
-          active={active === TABS[1].key}
-          onPress={() => router.push(TABS[1].path as never)}
-        />
-        <View style={{ width: FAB_SIZE + 6 }} />
-        <TabItem
-          tab={TABS[2]}
-          active={active === TABS[2].key}
-          onPress={() => router.push(TABS[2].path as never)}
-        />
-        <TabItem
-          tab={TABS[3]}
-          active={active === TABS[3].key}
-          onPress={() => router.push(TABS[3].path as never)}
-        />
+        <View
+          pointerEvents="none"
+          onLayout={(e: LayoutChangeEvent) => setBarW(e.nativeEvent.layout.width)}
+          style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 }}
+        >
+          <Animated.View
+            style={[
+              {
+                position: "absolute",
+                top: (BAR_HEIGHT - PILL_H) / 2,
+                height: PILL_H,
+                borderRadius: PILL_H / 2,
+                backgroundColor: "rgba(29,158,117,0.10)",
+              },
+              pillStyle,
+            ]}
+          />
+        </View>
+        {tabItem(0)}
+        {tabItem(1)}
+        <View style={{ width: FAB_GAP }} />
+        {tabItem(2)}
+        {tabItem(3)}
       </GlassCard>
 
       <Animated.View
@@ -152,15 +253,15 @@ export function FloatingTabBar() {
         ]}
       >
         <Pressable
-          onPress={async () => {
-            // Read the preference at press time so it's always current without
-            // needing the tab bar (which is always mounted) to subscribe to it.
-            const action = await getAddAction();
-            router.push((action === "scan" ? "/(app)/scan" : "/quick-add") as never);
+          onPress={() => {
+            haptic.medium();
+            router.push((addAction === "scan" ? "/(app)/scan" : "/quick-add") as never);
           }}
           onPressIn={fab.onPressIn}
           onPressOut={fab.onPressOut}
           hitSlop={6}
+          accessibilityRole="button"
+          accessibilityLabel={addAction === "scan" ? "Scan a medication label" : "Add a medication"}
           style={[
             {
               width: FAB_SIZE,

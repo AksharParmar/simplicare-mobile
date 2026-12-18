@@ -1,6 +1,5 @@
-import * as FileSystem from "expo-file-system/legacy";
 import * as ImagePicker from "expo-image-picker";
-import { Alert, Image, Pressable, View } from "react-native";
+import { ActivityIndicator, Alert, Image, Pressable, View } from "react-native";
 import { color } from "../../theme/tokens";
 import { Icon } from "../primitives/Icon";
 
@@ -8,23 +7,11 @@ type Props = {
   uri: string | null;
   onChange: (next: string | null) => void;
   size?: number;
+  // Upload in progress: dims the photo, shows a spinner and ignores taps.
+  saving?: boolean;
 };
 
-const PHOTO_FILENAME = "profile-photo.jpg";
-
-async function persistPhoto(srcUri: string): Promise<string> {
-  const docDir = FileSystem.documentDirectory ?? "";
-  const dest = `${docDir}${PHOTO_FILENAME}`;
-  try {
-    await FileSystem.deleteAsync(dest, { idempotent: true });
-  } catch {
-    /* ignore */
-  }
-  await FileSystem.copyAsync({ from: srcUri, to: dest });
-  return dest;
-}
-
-export function AvatarPicker({ uri, onChange, size = 96 }: Props) {
+export function AvatarPicker({ uri, onChange, size = 96, saving = false }: Props) {
   const onPress = async () => {
     Alert.alert(
       "Profile photo",
@@ -42,8 +29,8 @@ export function AvatarPicker({ uri, onChange, size = 96 }: Props) {
               quality: 0.85,
             });
             if (res.canceled || !res.assets?.[0]?.uri) return;
-            const persisted = await persistPhoto(res.assets[0].uri);
-            onChange(persisted);
+            // photo-service resizes and persists it (or uploads it).
+            onChange(res.assets[0].uri);
           },
         },
         ...(uri
@@ -67,6 +54,10 @@ export function AvatarPicker({ uri, onChange, size = 96 }: Props) {
   return (
     <Pressable
       onPress={onPress}
+      disabled={saving}
+      accessibilityRole="button"
+      accessibilityLabel="Change profile photo"
+      accessibilityState={{ busy: saving }}
       style={({ pressed }) => ({
         width: size,
         height: size,
@@ -91,6 +82,19 @@ export function AvatarPicker({ uri, onChange, size = 96 }: Props) {
         ) : (
           <Icon name="User" size={size * 0.45} color={color.forest} />
         )}
+        {saving ? (
+          <View
+            style={{
+              position: "absolute",
+              inset: 0,
+              backgroundColor: "rgba(255,255,255,0.55)",
+              alignItems: "center",
+              justifyContent: "center",
+            }}
+          >
+            <ActivityIndicator color={color.forest} />
+          </View>
+        ) : null}
       </View>
 
       {/* Camera badge — sibling overlay, lives outside the clipped circle */}

@@ -2,6 +2,7 @@
 // missing in Expo Go and importing the package there throws, so it's loaded
 // lazily: in Expo Go these calls reject (callers already catch) instead of
 // crashing the screen that imports them.
+import { requireOptionalNativeModule } from "expo";
 import { AppState, Platform } from "react-native";
 
 type IconModule = typeof import("expo-alternate-app-icons");
@@ -11,11 +12,18 @@ let mod: IconModule | null | undefined;
 
 function load(): IconModule {
   if (mod === undefined) {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      mod = require("expo-alternate-app-icons") as IconModule;
-    } catch {
+    // Check for the native module before requiring the package. A require
+    // that throws at runtime is reported by Metro as an uncaught error (the
+    // red LogBox in Expo Go) even inside try/catch, so never let it throw.
+    if (!requireOptionalNativeModule("ExpoAlternateAppIcons")) {
       mod = null;
+    } else {
+      try {
+        // eslint-disable-next-line @typescript-eslint/no-require-imports
+        mod = (require("expo-alternate-app-icons") as IconModule | undefined) ?? null;
+      } catch {
+        mod = null;
+      }
     }
   }
   if (!mod) throw new Error("Alternate app icons aren't available in this build.");

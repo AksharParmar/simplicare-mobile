@@ -1,6 +1,8 @@
 import { LinearGradient } from "expo-linear-gradient";
+import { useFocusEffect } from "expo-router";
+import { StatusBar } from "expo-status-bar";
 import type { ReactNode } from "react";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 import { StyleSheet, View, type ViewStyle } from "react-native";
 import Animated, {
   Easing,
@@ -23,6 +25,16 @@ const TEAL_ON = "rgba(29,158,117,0.34)";
 const TEAL_OFF = "rgba(29,158,117,0)";
 
 export function ForestBackground({ children, style }: Props) {
+  // Light status bar text on the dark green. Set on focus (not by mounting a
+  // <StatusBar>): tab screens stay mounted, so a mounted-but-hidden AI tab
+  // would otherwise keep winning over the light tabs. A transparent modal
+  // over this screen sets nothing, so the style stays put under its scrim.
+  useFocusEffect(
+    useCallback(() => {
+      StatusBar.setStyle("light", true);
+    }, [])
+  );
+
   const drift = useSharedValue(0);
   const drift2 = useSharedValue(0);
   const pulse = useSharedValue(0);

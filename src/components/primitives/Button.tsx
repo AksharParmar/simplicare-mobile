@@ -7,7 +7,13 @@ import {
   type GestureResponderEvent,
   type ViewStyle,
 } from "react-native";
+import Animated from "react-native-reanimated";
+import { usePressScale } from "../../hooks/usePressScale";
+import { pressScale } from "../../theme/motion";
 import { color, radius, type } from "../../theme/tokens";
+import { haptic as haptics, type HapticKind } from "../../utils/haptics";
+
+const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
 type Variant = "primary" | "ghost" | "glass" | "danger" | "dangerSolid";
 
@@ -20,6 +26,8 @@ type Props = {
   leftIcon?: ReactNode;
   style?: ViewStyle | ViewStyle[];
   fullWidth?: boolean;
+  // Feedback fired on press. Pass `null` when the screen fires its own.
+  haptic?: HapticKind | null;
 };
 
 export function Button({
@@ -31,8 +39,10 @@ export function Button({
   leftIcon,
   style,
   fullWidth = true,
+  haptic = "light",
 }: Props) {
   const isDisabled = disabled || loading;
+  const press = usePressScale(pressScale.button);
 
   const variantStyle: ViewStyle =
     variant === "primary"
@@ -61,10 +71,17 @@ export function Button({
         : color.teal;
 
   return (
-    <Pressable
-      onPress={onPress}
+    <AnimatedPressable
+      onPress={(e) => {
+        if (haptic) haptics[haptic]();
+        onPress?.(e);
+      }}
+      onPressIn={press.onPressIn}
+      onPressOut={press.onPressOut}
       disabled={isDisabled}
-      style={({ pressed }) => [
+      accessibilityRole="button"
+      accessibilityState={{ disabled: isDisabled, busy: loading }}
+      style={[
         {
           height: 54,
           borderRadius: radius.sm,
@@ -74,11 +91,11 @@ export function Button({
           gap: 8,
           paddingHorizontal: 18,
           width: fullWidth ? "100%" : undefined,
-          opacity: isDisabled ? 0.55 : pressed ? 0.9 : 1,
-          transform: [{ scale: pressed ? 0.98 : 1 }],
+          opacity: isDisabled ? 0.55 : 1,
         },
         variantStyle,
         style as ViewStyle,
+        press.style,
       ]}
     >
       {loading ? (
@@ -97,6 +114,6 @@ export function Button({
           </Text>
         </>
       )}
-    </Pressable>
+    </AnimatedPressable>
   );
 }

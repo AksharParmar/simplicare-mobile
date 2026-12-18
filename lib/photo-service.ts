@@ -7,7 +7,7 @@ import { account, config, storage as awStorage } from "./appwrite";
 import type { AppUser } from "./auth-context";
 
 const LOCAL_PHOTO_KEY = "prefs.profile-photo";
-const LOCAL_PHOTO_FILENAME = "profile-photo-local.jpg";
+const LOCAL_PHOTO_PREFIX = "profile-photo-local";
 const PHOTO_PREF_KEY = "photoFileId";
 // Uploaded photos are re-encoded to this size. Re-encoding also drops EXIF
 // metadata (GPS location, device info) the original camera file carries.
@@ -28,24 +28,23 @@ async function normalizePhoto(srcUri: string): Promise<string> {
 
 // ---------- Local mode ----------
 
+// A fresh filename per save: <Image> caches by URI, so overwriting one fixed
+// path would keep showing the old photo.
 async function persistLocal(srcUri: string): Promise<string> {
-  const dest = `${FileSystem.documentDirectory ?? ""}${LOCAL_PHOTO_FILENAME}`;
-  try {
-    await FileSystem.deleteAsync(dest, { idempotent: true });
-  } catch {
-    /* ignore */
-  }
+  const dest = `${FileSystem.documentDirectory ?? ""}${LOCAL_PHOTO_PREFIX}-${Date.now()}.jpg`;
   await FileSystem.copyAsync({ from: await normalizePhoto(srcUri), to: dest });
+  await deleteLocalPhotoFile();
   return dest;
 }
 
+async function deleteLocalPhotoFile(): Promise<void> {
+  const previous = await kv.get<string | null>(LOCAL_PHOTO_KEY, null);
+  if (!previous) return;
+  await FileSystem.deleteAsync(previous, { idempotent: true }).catch(() => {});
+}
+
 export async function clearLocalProfilePhoto(): Promise<void> {
-  try {
-    const dest = `${FileSystem.documentDirectory ?? ""}${LOCAL_PHOTO_FILENAME}`;
-    await FileSystem.deleteAsync(dest, { idempotent: true });
-  } catch {
-    /* ignore */
-  }
+  await deleteLocalPhotoFile();
   await kv.set<string | null>(LOCAL_PHOTO_KEY, null);
 }
 
@@ -186,16 +185,16 @@ export async function setProfilePhoto(
     );
   }
 
-  // Always remove the previous file first, even when uploading a new one,
-  // so we don't accumulate orphaned files in Storage.
   const previousFileId = await readCloudPhotoPrefs();
-  if (previousFileId) {
+  const dropPrevious = async () => {
+    if (!previousFileId) return;
     await deleteCloudFile(previousFileId);
     await dropCachedPhoto(previousFileId);
-  }
+  };
 
   if (srcUri === null) {
     await setCloudPhotoPref(null);
+    await dropPrevious();
     return null;
   }
 
@@ -208,6 +207,8 @@ export async function setProfilePhoto(
     size,
   };
 
+  // Upload first and only then drop the old file, so a failed upload leaves
+  // the current photo in place.
   const created = await awStorage.createFile(
     config.buckets.photos,
     ID.unique(),
@@ -216,5 +217,6 @@ export async function setProfilePhoto(
   );
   await kv.set<boolean>(privatizedKey(created.$id), true);
   await setCloudPhotoPref(created.$id);
+  await dropPrevious();
   return fetchCloudPhoto(created.$id);
 }

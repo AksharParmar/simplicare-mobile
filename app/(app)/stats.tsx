@@ -1,7 +1,7 @@
 // Adherence statistics.
 import { useRouter } from "expo-router";
 import { ScrollView, Text, View } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { LightBackground } from "../../src/components/layout/LightBackground";
 import { NavHeader } from "../../src/components/layout/NavHeader";
 import { Icon } from "../../src/components/primitives/Icon";
@@ -9,10 +9,11 @@ import { color, font } from "../../src/theme/tokens";
 
 export default function StatsScreen() {
   const router = useRouter();
+  const insets = useSafeAreaInsets();
   return (
     <LightBackground>
       <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
-        <ScrollView contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 130 }}>
+        <ScrollView contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: insets.bottom + 32 }}>
           <NavHeader title="Streak & stats" onBack={() => router.back()} />
 
           <View style={{ alignItems: "center", marginTop: 40, gap: 12 }}>

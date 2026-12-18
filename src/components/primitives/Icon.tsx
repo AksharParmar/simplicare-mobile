@@ -14,6 +14,7 @@ import {
   Flame,
   History,
   Home,
+  ImageIcon,
   Info,
   Key,
   LogOut,
@@ -52,6 +53,8 @@ const REGISTRY = {
   Flame,
   History,
   Home,
+  // "Image" collides with RN's <Image>, so lucide's aliased export is used.
+  Image: ImageIcon,
   Info,
   Key,
   LogOut,

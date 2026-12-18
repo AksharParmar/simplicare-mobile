@@ -1,6 +1,6 @@
 // AI assistant (cloud-only; gated for guests). Loads per-account 7-day local chat history.
 import { useFocusEffect } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   Keyboard,
@@ -11,25 +11,34 @@ import {
   Pressable,
   ScrollView,
   type ScrollViewInstance,
+  StyleSheet,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from "react-native";
+import { GestureDetector, GestureHandlerRootView, usePanGesture } from "react-native-gesture-handler";
 import Animated, {
+  cancelAnimation,
+  Easing,
+  Extrapolation,
   FadeIn,
   FadeInDown,
+  FadeOut,
+  interpolate,
   type SharedValue,
   useAnimatedStyle,
   useSharedValue,
   withRepeat,
-  withSequence,
+  withSpring,
   withTiming,
 } from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import Markdown from "react-native-markdown-display";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
-import { type ChatMessage, sendChat } from "../../lib/api/chat";
-import { cloudErrorMessage } from "../../lib/api/cloud-errors";
-import { type Medication, sortByTime, toMedication } from "../../lib/api/medications";
+import { type ChatMessage, sendChat } from "../../../lib/api/chat";
+import { cloudErrorMessage } from "../../../lib/api/cloud-errors";
+import { type Medication, sortByTime, toMedication } from "../../../lib/api/medications";
 import {
   CHAT_RETENTION_DAYS,
   type ChatSession,
@@ -37,19 +46,37 @@ import {
   deleteSession,
   loadSessions,
   saveSession,
-} from "../../lib/chat-history";
-import { useAuth } from "../../lib/auth-context";
-import { useStore } from "../../lib/store";
-import { CloudGate } from "../../src/components/feature/CloudGate";
-import { VerifyEmailGate } from "../../src/components/feature/VerifyEmailGate";
-import { ForestBackground } from "../../src/components/layout/ForestBackground";
-import { Icon } from "../../src/components/primitives/Icon";
-import { Pill } from "../../src/components/primitives/Pill";
-import { color, font } from "../../src/theme/tokens";
+} from "../../../lib/chat-history";
+import { useAuth } from "../../../lib/auth-context";
+import { useStore } from "../../../lib/store";
+import { CloudGate } from "../../../src/components/feature/CloudGate";
+import { VerifyEmailGate } from "../../../src/components/feature/VerifyEmailGate";
+import { ForestBackground } from "../../../src/components/layout/ForestBackground";
+import { Icon } from "../../../src/components/primitives/Icon";
+import { Pill } from "../../../src/components/primitives/Pill";
+import { usePressScale } from "../../../src/hooks/usePressScale";
+import { pressScale, spring, timing } from "../../../src/theme/motion";
+import { color, font } from "../../../src/theme/tokens";
+import { haptic } from "../../../src/utils/haptics";
 
 // Clearance so the input bar floats above the absolute FloatingTabBar
 // (bottom: 24, height: 74).
 const TAB_BAR_CLEARANCE = 92;
+
+// Roughly the iOS keyboard curve, so the input bar's padding change rides
+// along with the keyboard instead of jumping.
+const KEYBOARD_TIMING = { duration: 250, easing: Easing.bezier(0.17, 0.59, 0.4, 0.77) };
+
+// New bubbles rise a few points and settle; subtle enough for every message.
+const BUBBLE_ENTERING = FadeInDown.springify()
+  .damping(22)
+  .stiffness(240)
+  .mass(0.8)
+  .withInitialValues({ transform: [{ translateY: 12 }] });
+
+// Swipe-to-close thresholds for the history drawer.
+const DRAWER_CLOSE_FRACTION = 0.35;
+const DRAWER_FLING_VELOCITY = -800;
 
 // Markdown styling for assistant replies — white text on the glass bubble.
 const MD_STYLES = {
@@ -163,11 +190,13 @@ function reportResponse(content: string) {
   );
 }
 
-function Bubble({ message }: { message: ChatMessage }) {
+// `animate` is only true for messages appended in this session — restored
+// history and switched-to chats appear in place without replaying entrances.
+function Bubble({ message, animate }: { message: ChatMessage; animate: boolean }) {
   const isUser = message.role === "user";
   return (
     <Animated.View
-      entering={FadeInDown.duration(220).springify().damping(18)}
+      entering={animate ? BUBBLE_ENTERING : undefined}
       style={{ alignSelf: isUser ? "flex-end" : "flex-start", maxWidth: "86%", marginBottom: 10 }}
     >
       <View
@@ -216,8 +245,11 @@ function Bubble({ message }: { message: ChatMessage }) {
 
 function TypingDot({ phase, progress }: { phase: number; progress: SharedValue<number> }) {
   const style = useAnimatedStyle(() => {
-    const v = Math.max(0, Math.sin((progress.value + phase) * Math.PI));
-    return { opacity: 0.35 + v * 0.65, transform: [{ translateY: -v * 2 }] };
+    // Each dot trails the previous one by `phase` of a cycle; the cosine bump
+    // is continuous across the 1→0 wrap, so the wave never hitches.
+    const t = (progress.value - phase + 1) % 1;
+    const v = 0.5 - 0.5 * Math.cos(t * 2 * Math.PI);
+    return { opacity: 0.35 + v * 0.65, transform: [{ translateY: -v * 3 }] };
   });
   return (
     <Animated.View style={[{ width: 7, height: 7, borderRadius: 4, backgroundColor: "#fff" }, style]} />
@@ -226,16 +258,15 @@ function TypingDot({ phase, progress }: { phase: number; progress: SharedValue<n
 
 function TypingDots() {
   const progress = useSharedValue(0);
-  // 0→1→0 loop the dots read with phase offsets.
-  if (progress.value === 0) {
-    progress.value = withRepeat(
-      withSequence(withTiming(1, { duration: 600 }), withTiming(0, { duration: 600 })),
-      -1
-    );
-  }
+  // Linear 0→1 loop the dots read with phase offsets. Started once on mount
+  // (not in render) so re-renders don't restart it.
+  useEffect(() => {
+    progress.value = withRepeat(withTiming(1, { duration: 1100, easing: Easing.linear }), -1, false);
+    return () => cancelAnimation(progress);
+  }, [progress]);
   return (
     <Animated.View
-      entering={FadeIn}
+      entering={FadeIn.duration(180)}
       style={{
         alignSelf: "flex-start",
         flexDirection: "row",
@@ -248,10 +279,133 @@ function TypingDots() {
         marginBottom: 10,
       }}
     >
-      {[0, 0.33, 0.66].map((p, i) => (
+      {[0, 0.18, 0.36].map((p, i) => (
         <TypingDot key={i} phase={p} progress={progress} />
       ))}
     </Animated.View>
+  );
+}
+
+// Left drawer for previous chats. Springs in from off-screen, follows the
+// finger on a leftward swipe, and plays its exit before the Modal unmounts —
+// `open` is the caller's intent, `mounted` keeps the Modal up until the slide
+// out finishes.
+function HistoryDrawer({
+  open,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const { width } = useWindowDimensions();
+  const drawerWidth = Math.min(width * 0.82, 340);
+
+  const [mounted, setMounted] = useState(open);
+  // Mount in the same render `open` flips on, so the slide-in starts at once.
+  if (open && !mounted) setMounted(true);
+
+  const tx = useSharedValue(-drawerWidth);
+  const dragStart = useSharedValue(0);
+  const openRef = useRef(open);
+  // Set when a swipe already started the exit (carrying the finger's velocity),
+  // so the close effect doesn't restart it with a timing curve.
+  const swipeClosed = useRef(false);
+
+  const finishClose = useCallback(() => {
+    // A reopen may have raced the exit animation — only unmount if still closed.
+    if (!openRef.current) setMounted(false);
+  }, []);
+
+  const closeFromSwipe = useCallback(() => {
+    openRef.current = false;
+    swipeClosed.current = true;
+    onClose();
+  }, [onClose]);
+
+  useEffect(() => {
+    const wasOpen = openRef.current;
+    openRef.current = open;
+    if (open) {
+      if (!wasOpen) haptic.light();
+      tx.set(withSpring(0, spring.sheet));
+    } else if (swipeClosed.current) {
+      swipeClosed.current = false;
+    } else {
+      tx.set(
+        withTiming(-drawerWidth, timing.exit, (finished) => {
+          if (finished) scheduleOnRN(finishClose);
+        })
+      );
+    }
+  }, [open, drawerWidth, tx, finishClose]);
+
+  const pan = usePanGesture({
+    // Leftward drags only; vertical movement is left to the chat list.
+    activeOffsetX: -12,
+    failOffsetY: [-15, 15],
+    onActivate: (e) => {
+      "worklet";
+      // Anchor to where the panel is now (minus the activation slop) so the
+      // grab doesn't jump, even mid-animation.
+      dragStart.set(tx.get() - e.translationX);
+    },
+    onUpdate: (e) => {
+      "worklet";
+      tx.set(Math.max(-drawerWidth, Math.min(0, dragStart.get() + e.translationX)));
+    },
+    onDeactivate: (e) => {
+      "worklet";
+      const shouldClose =
+        tx.get() < -drawerWidth * DRAWER_CLOSE_FRACTION || e.velocityX < DRAWER_FLING_VELOCITY;
+      if (shouldClose) {
+        scheduleOnRN(closeFromSwipe);
+        tx.set(
+          withSpring(
+            -drawerWidth,
+            { ...spring.sheet, velocity: e.velocityX, overshootClamping: true },
+            (finished) => {
+              if (finished) scheduleOnRN(finishClose);
+            }
+          )
+        );
+      } else {
+        tx.set(withSpring(0, { ...spring.sheet, velocity: e.velocityX }));
+      }
+    },
+  });
+
+  const panelStyle = useAnimatedStyle(() => ({ transform: [{ translateX: tx.get() }] }));
+  const backdropStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(tx.get(), [-drawerWidth, 0], [0, 1], Extrapolation.CLAMP),
+  }));
+
+  return (
+    <Modal visible={mounted} transparent animationType="none" onRequestClose={onClose}>
+      {/* A Modal is its own native window — it needs its own gesture root. */}
+      <GestureHandlerRootView style={{ flex: 1 }}>
+        <GestureDetector gesture={pan}>
+          <View style={{ flex: 1 }}>
+            <Animated.View
+              style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.45)" }, backdropStyle]}
+            >
+              <Pressable
+                style={{ flex: 1 }}
+                onPress={onClose}
+                accessibilityRole="button"
+                accessibilityLabel="Close chat history"
+              />
+            </Animated.View>
+            <Animated.View
+              style={[{ position: "absolute", top: 0, bottom: 0, left: 0, width: drawerWidth }, panelStyle]}
+            >
+              {children}
+            </Animated.View>
+          </View>
+        </GestureDetector>
+      </GestureHandlerRootView>
+    </Modal>
   );
 }
 
@@ -268,6 +422,12 @@ export default function AIChatScreen() {
   const [sessions, setSessions] = useState<ChatSession[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  // Messages at or past this index play their entrance; anything loaded in
+  // bulk (restored or switched-to history) sets it past the end.
+  const [enterFrom, setEnterFrom] = useState(0);
+
+  const historyPress = usePressScale(pressScale.icon);
+  const sendPress = usePressScale(pressScale.icon);
 
   // Chat history is per cloud account (guests are gated out below).
   const historyUserId = user?.kind === "cloud" ? user.id : null;
@@ -311,6 +471,7 @@ export default function AIChatScreen() {
         const latest = all[0];
         if (latest && latest.messages.length) {
           setActiveId(latest.id);
+          setEnterFrom(latest.messages.length);
           setMessages(latest.messages.map(({ role, content }) => ({ role, content })));
         }
       })
@@ -320,8 +481,12 @@ export default function AIChatScreen() {
     };
   }, [historyUserId]);
 
+  // Stable so the drawer's swipe gesture isn't rebuilt every render.
+  const closeHistory = useCallback(() => setHistoryOpen(false), []);
+
   const startNewChat = () => {
     setMessages([]);
+    setEnterFrom(0);
     setActiveId(null);
     setInput("");
     setHistoryOpen(false);
@@ -329,6 +494,7 @@ export default function AIChatScreen() {
 
   const openSession = (s: ChatSession) => {
     setActiveId(s.id);
+    setEnterFrom(s.messages.length);
     setMessages(s.messages.map(({ role, content }) => ({ role, content })));
     setHistoryOpen(false);
     requestAnimationFrame(() => scrollRef.current?.scrollToEnd({ animated: false }));
@@ -341,6 +507,7 @@ export default function AIChatScreen() {
     setSessions(all);
     if (id === activeId) {
       setMessages([]);
+      setEnterFrom(0);
       setActiveId(null);
     }
   };
@@ -348,6 +515,7 @@ export default function AIChatScreen() {
   const send = async (text: string) => {
     const content = text.trim();
     if (!content || sending) return;
+    haptic.light();
     const next: ChatMessage[] = [...messages, { role: "user", content }];
     setMessages(next);
     setInput("");
@@ -383,6 +551,19 @@ export default function AIChatScreen() {
   };
 
   const empty = messages.length === 0;
+  const canSend = !!input.trim() && !sending;
+
+  // Input bar clearance eases between "above the tab bar" and "on the keyboard".
+  const inputBarBottom = kbVisible ? 10 : insets.bottom + TAB_BAR_CLEARANCE;
+  const inputBarStyle = useAnimatedStyle(() => ({
+    paddingBottom: withTiming(inputBarBottom, KEYBOARD_TIMING),
+  }));
+
+  // Send button fades between its idle and ready colours instead of snapping.
+  const sendReadyStyle = useAnimatedStyle(() => ({
+    backgroundColor: withTiming(canSend ? color.teal : "rgba(255,255,255,0.16)", timing.fast),
+    transform: [{ scale: withTiming(canSend ? 1 : 0.94, timing.fast) }],
+  }));
 
   // Guest users have no session to authorize the (authenticated) assistant call.
   if (isLocal) {
@@ -428,22 +609,26 @@ export default function AIChatScreen() {
           {/* Header — hamburger opens previous chats */}
           <View style={{ paddingHorizontal: 24, paddingTop: 6, paddingBottom: 4 }}>
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "center" }}>
-              <Pressable
-                onPress={() => setHistoryOpen(true)}
-                hitSlop={10}
-                style={({ pressed }) => ({
-                  position: "absolute",
-                  left: 0,
-                  width: 38,
-                  height: 38,
-                  borderRadius: 19,
-                  backgroundColor: pressed ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.12)",
-                  alignItems: "center",
-                  justifyContent: "center",
-                })}
-              >
-                <Icon name="History" size={19} color="#fff" strokeWidth={2} />
-              </Pressable>
+              <Animated.View style={[{ position: "absolute", left: 0 }, historyPress.style]}>
+                <Pressable
+                  onPress={() => setHistoryOpen(true)}
+                  onPressIn={historyPress.onPressIn}
+                  onPressOut={historyPress.onPressOut}
+                  hitSlop={10}
+                  accessibilityRole="button"
+                  accessibilityLabel="Chat history"
+                  style={({ pressed }) => ({
+                    width: 38,
+                    height: 38,
+                    borderRadius: 19,
+                    backgroundColor: pressed ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.12)",
+                    alignItems: "center",
+                    justifyContent: "center",
+                  })}
+                >
+                  <Icon name="History" size={19} color="#fff" strokeWidth={2} />
+                </Pressable>
+              </Animated.View>
               <Text style={{ fontFamily: font.serif, fontSize: 26, color: "#fff" }}>Assistant</Text>
             </View>
             <View style={{ alignItems: "center", marginTop: 8, gap: 6 }}>
@@ -466,7 +651,11 @@ export default function AIChatScreen() {
             onContentSizeChange={() => scrollRef.current?.scrollToEnd({ animated: true })}
           >
             {empty ? (
-              <View style={{ flex: 1, justifyContent: "center", alignItems: "center", gap: 14, paddingBottom: 30 }}>
+              <Animated.View
+                entering={FadeIn.duration(220)}
+                exiting={FadeOut.duration(140)}
+                style={{ flex: 1, justifyContent: "center", alignItems: "center", gap: 14, paddingBottom: 30 }}
+              >
                 <Icon name="Sparkles" size={34} color={color.sage} />
                 <Text style={{ fontFamily: font.serif, fontSize: 30, color: "#fff", textAlign: "center" }}>
                   How can I help?
@@ -483,18 +672,29 @@ export default function AIChatScreen() {
                 >
                   Ask about your medications and schedule, or simple everyday questions.
                 </Text>
-              </View>
+              </Animated.View>
             ) : (
-              messages.map((m, i) => <Bubble key={i} message={m} />)
+              messages.map((m, i) => <Bubble key={i} message={m} animate={i >= enterFrom} />)
             )}
             {sending ? <TypingDots /> : null}
           </ScrollView>
 
           {/* Suggestions (only before the first message) */}
           {empty ? (
-            <View style={{ paddingHorizontal: 20, paddingBottom: 8, gap: 8 }}>
-              {suggestionsFor(meds).map((s) => (
-                <Animated.View key={s} entering={FadeInDown.duration(260)}>
+            <Animated.View
+              exiting={FadeOut.duration(140)}
+              style={{ paddingHorizontal: 20, paddingBottom: 8, gap: 8 }}
+            >
+              {suggestionsFor(meds).map((s, i) => (
+                // Short rise with a light stagger, so the chips settle in
+                // rather than dropping in as one block.
+                <Animated.View
+                  key={s}
+                  entering={FadeInDown.duration(300)
+                    .delay(i * 45)
+                    .easing(Easing.out(Easing.cubic))
+                    .withInitialValues({ transform: [{ translateY: 10 }] })}
+                >
                   <Pressable
                     onPress={() => send(s)}
                     style={({ pressed }) => ({
@@ -515,19 +715,21 @@ export default function AIChatScreen() {
                   </Pressable>
                 </Animated.View>
               ))}
-            </View>
+            </Animated.View>
           ) : null}
 
           {/* Input bar — floats above the tab bar; hugs the keyboard when open */}
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-end",
-              gap: 8,
-              paddingHorizontal: 14,
-              paddingBottom: kbVisible ? 10 : insets.bottom + TAB_BAR_CLEARANCE,
-              paddingTop: 6,
-            }}
+          <Animated.View
+            style={[
+              {
+                flexDirection: "row",
+                alignItems: "flex-end",
+                gap: 8,
+                paddingHorizontal: 14,
+                paddingTop: 6,
+              },
+              inputBarStyle,
+            ]}
           >
             <View
               style={{
@@ -555,151 +757,160 @@ export default function AIChatScreen() {
                 editable={!sending}
               />
             </View>
-            <Pressable
-              onPress={() => send(input)}
-              disabled={!input.trim() || sending}
-              style={({ pressed }) => ({
-                width: 44,
-                height: 44,
-                borderRadius: 22,
-                backgroundColor: input.trim() && !sending ? color.teal : "rgba(255,255,255,0.16)",
-                alignItems: "center",
-                justifyContent: "center",
-                transform: [{ scale: pressed ? 0.92 : 1 }],
-              })}
-            >
-              <Icon name="Send" size={19} color="#fff" strokeWidth={2.2} />
-            </Pressable>
-          </View>
+            <Animated.View style={sendPress.style}>
+              <Pressable
+                onPress={() => send(input)}
+                onPressIn={sendPress.onPressIn}
+                onPressOut={sendPress.onPressOut}
+                disabled={!canSend}
+                accessibilityRole="button"
+                accessibilityLabel="Send"
+                accessibilityState={{ disabled: !canSend }}
+              >
+                <Animated.View
+                  style={[
+                    {
+                      width: 44,
+                      height: 44,
+                      borderRadius: 22,
+                      alignItems: "center",
+                      justifyContent: "center",
+                    },
+                    sendReadyStyle,
+                  ]}
+                >
+                  <Icon name="Send" size={19} color="#fff" strokeWidth={2.2} />
+                </Animated.View>
+              </Pressable>
+            </Animated.View>
+          </Animated.View>
         </KeyboardAvoidingView>
 
         {/* Previous chats — slide-over panel */}
-        <Modal
-          visible={historyOpen}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setHistoryOpen(false)}
-        >
-          <View style={{ flex: 1, flexDirection: "row" }}>
-            <View
+        <HistoryDrawer open={historyOpen} onClose={closeHistory}>
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: "#04342C",
+              paddingTop: insets.top + 14,
+              paddingBottom: insets.bottom + 16,
+              paddingHorizontal: 18,
+            }}
+          >
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <Text style={{ fontFamily: font.serif, fontSize: 24, color: "#fff" }}>Your chats</Text>
+              <Pressable
+                onPress={closeHistory}
+                hitSlop={10}
+                accessibilityRole="button"
+                accessibilityLabel="Close chat history"
+              >
+                <Icon name="X" size={20} color="rgba(255,255,255,0.7)" />
+              </Pressable>
+            </View>
+            <Text
               style={{
-                width: "82%",
-                maxWidth: 340,
-                backgroundColor: "#04342C",
-                paddingTop: insets.top + 14,
-                paddingBottom: insets.bottom + 16,
-                paddingHorizontal: 18,
+                fontFamily: font.regular,
+                fontSize: 12,
+                color: "rgba(255,255,255,0.6)",
+                marginTop: 8,
+                lineHeight: 17,
               }}
             >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <Text style={{ fontFamily: font.serif, fontSize: 24, color: "#fff" }}>Your chats</Text>
-                <Pressable onPress={() => setHistoryOpen(false)} hitSlop={10}>
-                  <Icon name="X" size={20} color="rgba(255,255,255,0.7)" />
-                </Pressable>
-              </View>
-              <Text
-                style={{
-                  fontFamily: font.regular,
-                  fontSize: 12,
-                  color: "rgba(255,255,255,0.6)",
-                  marginTop: 8,
-                  lineHeight: 17,
-                }}
-              >
-                Chats stay on this device and delete automatically {CHAT_RETENTION_DAYS} days after the
-                last message.
-              </Text>
+              Chats stay on this device and delete automatically {CHAT_RETENTION_DAYS} days after the
+              last message.
+            </Text>
 
-              <Pressable
-                onPress={startNewChat}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: 8,
-                  marginTop: 16,
-                  paddingVertical: 12,
-                  borderRadius: 16,
-                  backgroundColor: pressed ? "rgba(29,158,117,0.85)" : color.teal,
-                })}
-              >
-                <Icon name="Plus" size={16} color="#fff" strokeWidth={2.4} />
-                <Text style={{ fontFamily: font.medium, fontSize: 14, color: "#fff" }}>New chat</Text>
-              </Pressable>
-
-              <ScrollView style={{ marginTop: 14 }} showsVerticalScrollIndicator={false}>
-                {sessions.length === 0 ? (
-                  <Text
-                    style={{
-                      fontFamily: font.regular,
-                      fontSize: 13,
-                      color: "rgba(255,255,255,0.5)",
-                      textAlign: "center",
-                      marginTop: 30,
-                    }}
-                  >
-                    No previous chats yet.
-                  </Text>
-                ) : (
-                  sessions.map((s) => {
-                    const isActive = s.id === activeId;
-                    return (
-                      <Pressable
-                        key={s.id}
-                        onPress={() => openSession(s)}
-                        style={({ pressed }) => ({
-                          flexDirection: "row",
-                          alignItems: "center",
-                          gap: 10,
-                          paddingVertical: 11,
-                          paddingHorizontal: 12,
-                          borderRadius: 14,
-                          marginBottom: 6,
-                          backgroundColor: isActive
-                            ? "rgba(255,255,255,0.16)"
-                            : pressed
-                              ? "rgba(255,255,255,0.1)"
-                              : "rgba(255,255,255,0.05)",
-                        })}
-                      >
-                        <Icon
-                          name="MessageSquare"
-                          size={16}
-                          color={isActive ? color.sage : "rgba(255,255,255,0.55)"}
-                        />
-                        <View style={{ flex: 1 }}>
-                          <Text
-                            numberOfLines={1}
-                            style={{ fontFamily: font.medium, fontSize: 14, color: "#fff" }}
-                          >
-                            {s.title}
-                          </Text>
-                          <Text
-                            style={{
-                              fontFamily: font.regular,
-                              fontSize: 11,
-                              color: "rgba(255,255,255,0.5)",
-                              marginTop: 2,
-                            }}
-                          >
-                            {relTime(s.updatedAt)} · deletes in {daysUntilExpiry(s)}d
-                          </Text>
-                        </View>
-                        <Pressable onPress={() => removeSession(s.id)} hitSlop={8}>
-                          <Icon name="Trash2" size={15} color="rgba(255,255,255,0.45)" />
-                        </Pressable>
-                      </Pressable>
-                    );
-                  })
-                )}
-              </ScrollView>
-            </View>
             <Pressable
-              style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.45)" }}
-              onPress={() => setHistoryOpen(false)}
-            />
+              onPress={startNewChat}
+              style={({ pressed }) => ({
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 8,
+                marginTop: 16,
+                paddingVertical: 12,
+                borderRadius: 16,
+                backgroundColor: pressed ? "rgba(29,158,117,0.85)" : color.teal,
+              })}
+            >
+              <Icon name="Plus" size={16} color="#fff" strokeWidth={2.4} />
+              <Text style={{ fontFamily: font.medium, fontSize: 14, color: "#fff" }}>New chat</Text>
+            </Pressable>
+
+            <ScrollView style={{ marginTop: 14 }} showsVerticalScrollIndicator={false}>
+              {sessions.length === 0 ? (
+                <Text
+                  style={{
+                    fontFamily: font.regular,
+                    fontSize: 13,
+                    color: "rgba(255,255,255,0.5)",
+                    textAlign: "center",
+                    marginTop: 30,
+                  }}
+                >
+                  No previous chats yet.
+                </Text>
+              ) : (
+                sessions.map((s) => {
+                  const isActive = s.id === activeId;
+                  return (
+                    <Pressable
+                      key={s.id}
+                      onPress={() => openSession(s)}
+                      style={({ pressed }) => ({
+                        flexDirection: "row",
+                        alignItems: "center",
+                        gap: 10,
+                        paddingVertical: 11,
+                        paddingHorizontal: 12,
+                        borderRadius: 14,
+                        marginBottom: 6,
+                        backgroundColor: isActive
+                          ? "rgba(255,255,255,0.16)"
+                          : pressed
+                            ? "rgba(255,255,255,0.1)"
+                            : "rgba(255,255,255,0.05)",
+                      })}
+                    >
+                      <Icon
+                        name="MessageSquare"
+                        size={16}
+                        color={isActive ? color.sage : "rgba(255,255,255,0.55)"}
+                      />
+                      <View style={{ flex: 1 }}>
+                        <Text
+                          numberOfLines={1}
+                          style={{ fontFamily: font.medium, fontSize: 14, color: "#fff" }}
+                        >
+                          {s.title}
+                        </Text>
+                        <Text
+                          style={{
+                            fontFamily: font.regular,
+                            fontSize: 11,
+                            color: "rgba(255,255,255,0.5)",
+                            marginTop: 2,
+                          }}
+                        >
+                          {relTime(s.updatedAt)} · deletes in {daysUntilExpiry(s)}d
+                        </Text>
+                      </View>
+                      <Pressable
+                        onPress={() => removeSession(s.id)}
+                        hitSlop={8}
+                        accessibilityRole="button"
+                        accessibilityLabel="Delete chat"
+                      >
+                        <Icon name="Trash2" size={15} color="rgba(255,255,255,0.45)" />
+                      </Pressable>
+                    </Pressable>
+                  );
+                })
+              )}
+            </ScrollView>
           </View>
-        </Modal>
+        </HistoryDrawer>
       </SafeAreaView>
     </ForestBackground>
   );

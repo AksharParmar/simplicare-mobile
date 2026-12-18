@@ -88,7 +88,7 @@ export default function AccountSecurityScreen() {
         >
           <ScrollView
             keyboardShouldPersistTaps="handled"
-            contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 130 }}
+            contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 56 }}
             showsVerticalScrollIndicator={false}
           >
             <NavHeader title="Account & security" onBack={() => router.back()} />

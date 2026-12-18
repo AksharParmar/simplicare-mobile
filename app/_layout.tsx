@@ -17,10 +17,15 @@ import {
   scheduleBetaNotice,
 } from "../lib/notifications";
 import { StoreProvider, useMaybeStore } from "../lib/store";
+import { ToastProvider } from "../src/components/feature/Toast";
 import { useAppFonts } from "../src/theme/fonts";
 import { color } from "../src/theme/tokens";
 
 SplashScreen.preventAutoHideAsync().catch(() => {});
+// Each screen's background sets the status bar style when it gains focus
+// (ForestBackground → light, LightBackground → dark). This is the default
+// until one does (e.g. the loading view below, which is light).
+StatusBar.setStyle("dark");
 configureNotificationHandler();
 ensureAndroidChannel();
 
@@ -98,15 +103,17 @@ function NavGate() {
 
   return (
     <Stack screenOptions={{ headerShown: false, contentStyle: { backgroundColor: color.screen } }}>
-      <Stack.Screen name="(auth)" />
-      <Stack.Screen name="(app)" />
+      {/* Swapping between the signed-out and signed-in worlds cross-fades. */}
+      <Stack.Screen name="(auth)" options={{ animation: "fade" }} />
+      <Stack.Screen name="(app)" options={{ animation: "fade" }} />
+      {/* AnimatedModal drives these two routes' enter/exit itself. */}
       <Stack.Screen
         name="quick-add"
-        options={{ presentation: "transparentModal", animation: "fade" }}
+        options={{ presentation: "transparentModal", animation: "none", gestureEnabled: false }}
       />
       <Stack.Screen
         name="delete-medication"
-        options={{ presentation: "transparentModal", animation: "fade" }}
+        options={{ presentation: "transparentModal", animation: "none", gestureEnabled: false }}
       />
     </Stack>
   );
@@ -133,9 +140,10 @@ export default function RootLayout() {
         <SafeAreaProvider>
           <AuthProvider>
             <StoreProvider>
-              <NavGate />
-              <ReminderSync />
-              <StatusBar style="auto" />
+              <ToastProvider>
+                <NavGate />
+                <ReminderSync />
+              </ToastProvider>
             </StoreProvider>
           </AuthProvider>
         </SafeAreaProvider>

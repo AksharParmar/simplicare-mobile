@@ -1,20 +1,42 @@
 // Full medication list.
 import dayjs from "dayjs";
-import { useFocusEffect, useRouter } from "expo-router";
-import { useCallback, useState } from "react";
-import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
+import { useFocusEffect, useRouter, useScrollToTop } from "expo-router";
+import { useCallback, useRef, useState } from "react";
+import {
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  type ScrollViewInstance,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import ReanimatedSwipeable from "react-native-gesture-handler/ReanimatedSwipeable";
+import Animated, {
+  Extrapolation,
+  FadeIn,
+  FadeInDown,
+  interpolate,
+  type SharedValue,
+  useAnimatedReaction,
+  useAnimatedStyle,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { type Medication, sortByTime, toMedication } from "../../lib/api/medications";
-import { useAuth } from "../../lib/auth-context";
-import { useStore } from "../../lib/store";
-import { MedCalendar } from "../../src/components/feature/MedCalendar";
-import { LightBackground } from "../../src/components/layout/LightBackground";
-import { Button } from "../../src/components/primitives/Button";
-import { Icon } from "../../src/components/primitives/Icon";
-import { SectionLabel } from "../../src/components/primitives/SectionLabel";
-import { Wordmark } from "../../src/components/primitives/Wordmark";
-import { color, font } from "../../src/theme/tokens";
+import { type Medication, sortByTime, toMedication } from "../../../lib/api/medications";
+import { useAuth } from "../../../lib/auth-context";
+import { useStore } from "../../../lib/store";
+import { MedCalendar } from "../../../src/components/feature/MedCalendar";
+import { LightBackground } from "../../../src/components/layout/LightBackground";
+import { Button } from "../../../src/components/primitives/Button";
+import { Icon } from "../../../src/components/primitives/Icon";
+import { Segmented } from "../../../src/components/primitives/Segmented";
+import { SectionLabel } from "../../../src/components/primitives/SectionLabel";
+import { Wordmark } from "../../../src/components/primitives/Wordmark";
+import { usePressScale } from "../../../src/hooks/usePressScale";
+import { pressScale } from "../../../src/theme/motion";
+import { color, font } from "../../../src/theme/tokens";
+import { haptic } from "../../../src/utils/haptics";
 import {
   type CalendarRange,
   type CalendarStyle,
@@ -23,10 +45,40 @@ import {
   getCalendarRange,
   getCalendarStyle,
   setCalendarRange as savePrefRange,
-} from "../../src/utils/profile-prefs";
-import { type BucketKey, bucketIcon } from "../../src/utils/time";
+} from "../../../src/utils/profile-prefs";
+import { type BucketKey, bucketIcon } from "../../../src/utils/time";
 
 const GROUPS: BucketKey[] = ["Morning", "Afternoon", "Evening", "Night"];
+
+const DELETE_W = 92;
+
+// The red delete action grows in with the swipe, and ticks once the swipe has
+// gone far enough to stay open.
+function DeleteAction({ progress, onPress }: { progress: SharedValue<number>; onPress: () => void }) {
+  useAnimatedReaction(
+    () => progress.get() >= 1,
+    (open, wasOpen) => {
+      if (open && wasOpen === false) scheduleOnRN(haptic.light);
+    }
+  );
+  const contentStyle = useAnimatedStyle(() => ({
+    opacity: interpolate(progress.get(), [0.2, 0.8], [0, 1], Extrapolation.CLAMP),
+    transform: [{ scale: interpolate(progress.get(), [0, 1], [0.6, 1], Extrapolation.CLAMP) }],
+  }));
+  return (
+    <Pressable
+      onPress={onPress}
+      style={styles.deleteAction}
+      accessibilityRole="button"
+      accessibilityLabel="Delete"
+    >
+      <Animated.View style={[{ alignItems: "center", gap: 3 }, contentStyle]}>
+        <Icon name="Trash2" size={20} color="#fff" />
+        <Text style={styles.deleteLabel}>Delete</Text>
+      </Animated.View>
+    </Pressable>
+  );
+}
 
 function SwipeRow({
   med,
@@ -44,15 +96,25 @@ function SwipeRow({
       friction={2}
       rightThreshold={36}
       overshootRight={false}
-      renderRightActions={() => (
-        <Pressable onPress={onDelete} style={styles.deleteAction}>
-          <Icon name="Trash2" size={20} color="#fff" />
-          <Text style={styles.deleteLabel}>Delete</Text>
-        </Pressable>
+      renderRightActions={(progress, _translation, methods) => (
+        <DeleteAction
+          progress={progress}
+          onPress={() => {
+            // Close the row so it isn't left hanging open if they keep it.
+            methods.close();
+            onDelete();
+          }}
+        />
       )}
     >
       <Pressable
         onPress={onOpen}
+        accessibilityRole="button"
+        // Swiping isn't discoverable with a screen reader; offer Delete as an action.
+        accessibilityActions={[{ name: "delete", label: "Delete" }]}
+        onAccessibilityAction={(e) => {
+          if (e.nativeEvent.actionName === "delete") onDelete();
+        }}
         style={({ pressed }) => [
           styles.row,
           !first && styles.rowDivider,
@@ -83,8 +145,14 @@ export default function MedicationsScreen() {
   const store = useStore();
 
   const [meds, setMeds] = useState<Medication[]>([]);
-  const [loading, setLoading] = useState(false);
+  // `loaded` gates the first paint; `refreshing` is only for a user's pull, so
+  // background focus refreshes don't spin the indicator every time.
+  const [loaded, setLoaded] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [tab, setTab] = useState<"list" | "calendar">("list");
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  useScrollToTop(scrollRef);
+  const addPress = usePressScale(pressScale.icon);
 
   const [calStyle, setCalStyle] = useState<CalendarStyle>(DEFAULT_CALENDAR_STYLE);
   const [range, setRange] = useState<CalendarRange>(DEFAULT_CALENDAR_RANGE);
@@ -92,14 +160,22 @@ export default function MedicationsScreen() {
 
   const load = useCallback(async () => {
     if (!user) return;
-    setLoading(true);
     try {
       const docs = await store.meds.list();
       setMeds(sortByTime(docs.map((d) => toMedication(d, false))));
     } finally {
-      setLoading(false);
+      setLoaded(true);
     }
   }, [user, store]);
+
+  const onPullRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      await load();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [load]);
 
   useFocusEffect(
     useCallback(() => {
@@ -125,51 +201,55 @@ export default function MedicationsScreen() {
     <LightBackground>
       <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
         <ScrollView
+          ref={scrollRef}
           contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 8, paddingBottom: 120 }}
           showsVerticalScrollIndicator={false}
           refreshControl={
-            <RefreshControl refreshing={loading} onRefresh={load} tintColor={color.teal} />
+            <RefreshControl refreshing={refreshing} onRefresh={onPullRefresh} tintColor={color.teal} />
           }
         >
           {/* Header */}
           <View style={styles.header}>
             <Wordmark size={20} />
-            <Pressable onPress={() => router.push("/quick-add" as never)} hitSlop={6} style={styles.addBtn}>
-              <Icon name="Plus" size={20} color="#fff" strokeWidth={2.4} />
-            </Pressable>
+            <Animated.View style={addPress.style}>
+              <Pressable
+                onPress={() => {
+                  haptic.light();
+                  router.push("/quick-add" as never);
+                }}
+                onPressIn={addPress.onPressIn}
+                onPressOut={addPress.onPressOut}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Add a medication"
+                style={styles.addBtn}
+              >
+                <Icon name="Plus" size={20} color="#fff" strokeWidth={2.4} />
+              </Pressable>
+            </Animated.View>
           </View>
 
           <Text style={styles.title}>My medications</Text>
 
           {/* List / Calendar toggle */}
-          <View style={styles.segment}>
-            {(["list", "calendar"] as const).map((t) => {
-              const on = t === tab;
-              return (
-                <Pressable
-                  key={t}
-                  onPress={() => setTab(t)}
-                  style={[styles.segmentItem, { backgroundColor: on ? color.surface : "transparent" }]}
-                >
-                  <Icon
-                    name={t === "list" ? "Pill" : "Calendar"}
-                    size={15}
-                    color={on ? color.forest : color.gray}
-                    strokeWidth={1.8}
-                  />
-                  <Text style={{ fontFamily: font.medium, fontSize: 14, color: on ? color.forest : color.gray }}>
-                    {t === "list" ? "List" : "Calendar"}
-                  </Text>
-                </Pressable>
-              );
-            })}
-          </View>
+          <Segmented
+            options={[
+              { value: "list", label: "List", icon: "Pill" },
+              { value: "calendar", label: "Calendar", icon: "Calendar" },
+            ]}
+            value={tab}
+            onChange={setTab}
+            fontSize={14}
+          />
 
-          {tab === "list" ? (
+          {!loaded ? null : tab === "list" ? (
             isEmpty ? (
-              <ListEmpty onAdd={() => router.push("/quick-add" as never)} />
+              <Animated.View key="empty" entering={FadeIn.duration(240)}>
+                <ListEmpty onAdd={() => router.push("/quick-add" as never)} />
+              </Animated.View>
             ) : (
-              <View style={{ marginTop: 18 }}>
+              // Keyed per tab so switching List ↔ Calendar cross-fades.
+              <Animated.View key="list" entering={FadeInDown.duration(260)} style={{ marginTop: 18 }}>
                 {GROUPS.map((g) => {
                   const items = meds.filter((m) => m.group === g);
                   if (!items.length) return null;
@@ -208,10 +288,10 @@ export default function MedicationsScreen() {
                 >
                   Add medication
                 </Button>
-              </View>
+              </Animated.View>
             )
           ) : (
-            <View style={{ marginTop: 18 }}>
+            <Animated.View key="calendar" entering={FadeInDown.duration(260)} style={{ marginTop: 18 }}>
               <MedCalendar
                 meds={meds}
                 style={calStyle}
@@ -224,7 +304,7 @@ export default function MedicationsScreen() {
               <Text style={styles.swipeHint}>
                 Calendar style ({calStyle}) can be changed in You → Calendar view.
               </Text>
-            </View>
+            </Animated.View>
           )}
         </ScrollView>
       </SafeAreaView>
@@ -288,21 +368,6 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
     marginBottom: 16,
   },
-  segment: {
-    flexDirection: "row",
-    backgroundColor: color.pale,
-    borderRadius: 12,
-    padding: 3,
-  },
-  segmentItem: {
-    flex: 1,
-    flexDirection: "row",
-    gap: 7,
-    paddingVertical: 9,
-    borderRadius: 10,
-    alignItems: "center",
-    justifyContent: "center",
-  },
   card: {
     backgroundColor: color.surface,
     borderWidth: 1,
@@ -333,8 +398,7 @@ const styles = StyleSheet.create({
     backgroundColor: color.danger,
     justifyContent: "center",
     alignItems: "center",
-    width: 92,
-    gap: 3,
+    width: DELETE_W,
   },
   deleteLabel: {
     fontFamily: font.medium,

@@ -29,13 +29,16 @@ export function IntervalDaysField({ value, onChange, min = 2, max = 90 }: Props)
           paddingVertical: 8,
         }}
       >
-        <Stepper icon="Minus" onPress={dec} disabled={value <= min} />
-        <View style={{ flex: 1, alignItems: "center" }}>
+        <Stepper icon="Minus" label="Fewer days" onPress={dec} disabled={value <= min} />
+        <View
+          style={{ flex: 1, alignItems: "center" }}
+          accessibilityLiveRegion="polite"
+        >
           <Text style={{ fontFamily: font.serif, fontSize: 20, color: color.ink }}>
             Every {value} {value === 1 ? "day" : "days"}
           </Text>
         </View>
-        <Stepper icon="Plus" onPress={inc} disabled={value >= max} />
+        <Stepper icon="Plus" label="More days" onPress={inc} disabled={value >= max} />
       </View>
     </View>
   );
@@ -43,10 +46,12 @@ export function IntervalDaysField({ value, onChange, min = 2, max = 90 }: Props)
 
 function Stepper({
   icon,
+  label,
   onPress,
   disabled,
 }: {
   icon: "Minus" | "Plus";
+  label: string;
   onPress: () => void;
   disabled: boolean;
 }) {
@@ -54,6 +59,9 @@ function Stepper({
     <Pressable
       onPress={onPress}
       disabled={disabled}
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ disabled }}
       hitSlop={6}
       style={{
         width: 38,

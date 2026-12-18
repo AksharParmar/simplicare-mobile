@@ -246,15 +246,20 @@ export async function cancelBetaNotice(): Promise<void> {
   await storage.set<string | null>(BETA_NOTICE_ID_KEY, null);
 }
 
-export async function rescheduleAllReminders(meds: RawMed[]): Promise<void> {
+// Returns how many medications ended up with at least one reminder scheduled
+// (meds with reminders turned off, or no valid time, don't count).
+export async function rescheduleAllReminders(meds: RawMed[]): Promise<number> {
   await cancelAllReminders();
   const enabled = await isRemindersEnabled();
-  if (!enabled) return;
+  if (!enabled) return 0;
   const { status } = await Notifications.getPermissionsAsync();
-  if (status !== "granted") return;
+  if (status !== "granted") return 0;
+  let scheduled = 0;
   for (const med of meds) {
-    await scheduleMedReminder(med);
+    const ids = await scheduleMedReminder(med);
+    if (ids?.length) scheduled += 1;
   }
+  return scheduled;
 }
 
 // iOS lets you set categories for richer notifications; not used yet but exported

@@ -1,4 +1,5 @@
 // Appwrite client + config, and the medications/adherence data APIs (document-level scoped).
+import { Platform } from "react-native";
 import {
   Account,
   Client,
@@ -35,10 +36,18 @@ if (missingCore.length) {
   );
 }
 
+export const PROJECT_ID = ENV.PROJECT_ID;
+
 export const client = new Client();
 if (ENV.ENDPOINT) client.setEndpoint(ENV.ENDPOINT);
 if (ENV.PROJECT_ID) client.setProject(ENV.PROJECT_ID);
-if (ENV.PLATFORM) client.setPlatform(ENV.PLATFORM);
+// The SDK sends `appwrite-<os>://<platform>` as the Origin, and Appwrite checks
+// it against the registered Apps. iOS uses the real bundle ID. Android still
+// sends the env value (com.aksharparmar.simplicare) because the Play Store build
+// is registered under it; move it to the real package once that build is retired.
+const IOS_BUNDLE_ID = "com.aksharp21.simplicare-mobile";
+const PLATFORM_ID = Platform.OS === "ios" ? IOS_BUNDLE_ID : ENV.PLATFORM;
+if (PLATFORM_ID) client.setPlatform(PLATFORM_ID);
 
 export const account = new Account(client);
 export const database = new Databases(client);

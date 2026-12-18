@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
+import Animated, { FadeIn } from "react-native-reanimated";
 import { color, font } from "../../theme/tokens";
 import { Icon, type IconName } from "../primitives/Icon";
 
@@ -18,8 +19,10 @@ export function SettingRow({ icon, label, rightText, onPress, isLast = false }: 
       style={({ pressed }) => [
         styles.row,
         !isLast && styles.rowDivider,
-        { opacity: pressed ? 0.7 : 1 },
+        // iOS-style cell highlight rather than dimming the whole row.
+        pressed && styles.rowPressed,
       ]}
+      accessibilityRole="button"
     >
       <View style={styles.iconBox}>
         <Icon name={icon} size={20} color={color.teal} strokeWidth={1.8} />
@@ -27,7 +30,12 @@ export function SettingRow({ icon, label, rightText, onPress, isLast = false }: 
       <Text style={styles.label} numberOfLines={1}>
         {label}
       </Text>
-      {rightText ? <Text style={styles.right}>{rightText}</Text> : null}
+      {rightText ? (
+        // Keyed so a cycled value (e.g. Manual → Scan) fades in, not swaps.
+        <Animated.Text key={rightText} entering={FadeIn.duration(200)} style={styles.right}>
+          {rightText}
+        </Animated.Text>
+      ) : null}
       <Icon name="ChevronRight" size={18} color="#C9C8C2" />
     </Pressable>
   );
@@ -55,6 +63,9 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     paddingHorizontal: 4,
     gap: 14,
+  },
+  rowPressed: {
+    backgroundColor: "rgba(29,158,117,0.07)",
   },
   rowDivider: {
     borderBottomWidth: 1,

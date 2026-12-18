@@ -24,11 +24,18 @@ export function NavHeader({ title, onBack, light = false, right }: Props) {
       }}
     >
       {onBack ? (
-        <Pressable onPress={onBack} hitSlop={10} style={{ marginLeft: -6 }}>
+        <Pressable
+          onPress={onBack}
+          hitSlop={10}
+          style={{ marginLeft: -6 }}
+          accessibilityRole="button"
+          accessibilityLabel="Back"
+        >
           <Icon name="ChevronLeft" size={26} color={tintColor} />
         </Pressable>
       ) : null}
       <Text
+        accessibilityRole={title ? "header" : undefined}
         style={{
           fontFamily: font.medium,
           fontSize: 17,
