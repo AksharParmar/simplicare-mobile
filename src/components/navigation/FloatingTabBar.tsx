@@ -11,10 +11,12 @@ import Animated, {
   withSpring,
 } from "react-native-reanimated";
 import { useAuth } from "../../../lib/auth-context";
+import { useFocusPref } from "../../hooks/useFocusPref";
 import { usePressScale } from "../../hooks/usePressScale";
 import { pressScale, spring } from "../../theme/motion";
 import { color, font, shadow } from "../../theme/tokens";
 import { haptic } from "../../utils/haptics";
+import { focusCopy } from "../../utils/item-kind";
 import {
   type AddAction,
   defaultAddAction,
@@ -179,11 +181,17 @@ export function FloatingTabBar({ state, emitter, navigateToTab }: BottomTabBarPr
     if (route) emitter.emit({ type: "tabLongPress", target: route.key });
   };
 
+  // The list tab is named for what the user tracks.
+  const focus = useFocusPref();
+  const tabLabel = (i: number) => (TABS[i].key === "medications" ? focusCopy(focus).tab : TABS[i].label);
+  const tabIcon = (i: number): IconName =>
+    TABS[i].key === "medications" && focus === "supplements" ? "Leaf" : TABS[i].icon;
+
   const tabItem = (i: number) => (
     <TabItem
       key={TABS[i].key}
-      label={TABS[i].label}
-      icon={TABS[i].icon}
+      label={tabLabel(i)}
+      icon={tabIcon(i)}
       slot={i}
       pos={pos}
       active={i === activeSlot && TABS[i].key === focusedName}

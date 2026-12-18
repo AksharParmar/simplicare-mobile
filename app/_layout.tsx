@@ -5,16 +5,24 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Stack, useRouter, useSegments } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import { StatusBar } from "expo-status-bar";
+import dayjs from "dayjs";
+import * as Notifications from "expo-notifications";
 import { useEffect, useRef } from "react";
 import { ActivityIndicator, AppState, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "../lib/auth-context";
 import {
+  ACTION_SNOOZE,
+  ACTION_TAKEN,
+  cancelFollowUp,
   configureNotificationHandler,
+  type DoseNotificationData,
   ensureAndroidChannel,
+  registerNotificationCategories,
   rescheduleAllReminders,
   scheduleBetaNotice,
+  snoozeReminder,
 } from "../lib/notifications";
 import { StoreProvider, useMaybeStore } from "../lib/store";
 import { ToastProvider } from "../src/components/feature/Toast";
@@ -28,6 +36,7 @@ SplashScreen.preventAutoHideAsync().catch(() => {});
 StatusBar.setStyle("dark");
 configureNotificationHandler();
 ensureAndroidChannel();
+registerNotificationCategories();
 
 const queryClient = new QueryClient();
 
@@ -61,6 +70,53 @@ function ReminderSync() {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") sync(false);
     });
+    return () => sub.remove();
+  }, [store]);
+
+  return null;
+}
+
+// "Mark taken" / "Snooze" on a reminder. Taken records the dose in whichever
+// store is signed in (guest or account), exactly like the Home checkbox.
+function DoseActions() {
+  const store = useMaybeStore();
+  const handled = useRef(new Set<string>());
+
+  useEffect(() => {
+    if (!store) return;
+    const handle = async (response: Notifications.NotificationResponse) => {
+      const { actionIdentifier, notification } = response;
+      const data = notification.request.content.data as DoseNotificationData | undefined;
+      if (!data?.medIds?.length) return;
+      // The launch response is re-delivered on every mount; act on it once.
+      const key = `${notification.request.identifier}:${actionIdentifier}:${notification.date}`;
+      if (handled.current.has(key)) return;
+      handled.current.add(key);
+      if (actionIdentifier === ACTION_TAKEN) {
+        const date = data.date ?? dayjs(notification.date).format("YYYY-MM-DD");
+        // A combined supplement reminder marks every item in it.
+        for (const medId of data.medIds) {
+          await store.adherence.setTaken({ medId, date, time: data.time, taken: true });
+          if (data.time) await cancelFollowUp(medId, date, data.time);
+        }
+      } else if (actionIdentifier === ACTION_SNOOZE) {
+        await snoozeReminder(notification);
+      } else {
+        return;
+      }
+      await Notifications.dismissNotificationAsync(notification.request.identifier).catch(() => {});
+    };
+    const run = (r: Notifications.NotificationResponse) =>
+      handle(r).catch((err) => {
+        if (__DEV__) console.warn("[reminders] action failed", err);
+      });
+    const sub = Notifications.addNotificationResponseReceivedListener(run);
+    // A button pressed while the app wasn't running arrives on next launch.
+    Notifications.getLastNotificationResponseAsync()
+      .then((r) => {
+        if (r) run(r);
+      })
+      .catch(() => {}); // unsupported on web
     return () => sub.remove();
   }, [store]);
 
@@ -143,6 +199,7 @@ export default function RootLayout() {
               <ToastProvider>
                 <NavGate />
                 <ReminderSync />
+                <DoseActions />
               </ToastProvider>
             </StoreProvider>
           </AuthProvider>

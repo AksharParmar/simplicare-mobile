@@ -1,5 +1,6 @@
-// 3-slide intro as one swipeable pager; the final slide requests notification
-// permission. The `step` param (1-3) picks the starting slide so deep links to
+// 3-slide intro as one swipeable pager. Each slide plays a short looping demo
+// of the real thing (add, check off, get reminded) above a big headline; the
+// final slide requests notification permission. The `step` param (1-3) picks the starting slide so deep links to
 // /onboarding/2 etc. still land on the right page.
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { type ReactNode, useCallback, useRef, useState } from "react";
@@ -13,6 +14,7 @@ import Animated, {
   useAnimatedRef,
   useAnimatedScrollHandler,
   useAnimatedStyle,
+  useReducedMotion,
   useSharedValue,
   type SharedValue,
 } from "react-native-reanimated";
@@ -21,9 +23,8 @@ import { scheduleOnRN } from "react-native-worklets";
 import { requestPermissions } from "../../../lib/notifications";
 import { ForestBackground } from "../../../src/components/layout/ForestBackground";
 import { Button } from "../../../src/components/primitives/Button";
-import { GlassCard } from "../../../src/components/primitives/GlassCard";
-import { Icon, type IconName } from "../../../src/components/primitives/Icon";
-import { Pill } from "../../../src/components/primitives/Pill";
+import { AddDemo, CheckDemo, NudgeDemo } from "../../../src/components/feature/OnboardingDemos";
+import { Icon } from "../../../src/components/primitives/Icon";
 import { color, font } from "../../../src/theme/tokens";
 import { haptic } from "../../../src/utils/haptics";
 
@@ -61,49 +62,111 @@ function Dots({ progress }: { progress: SharedValue<number> }) {
   );
 }
 
-// A full-width page whose content drifts and fades slightly against the swipe,
-// giving the pager a touch of depth.
+// A full-width page in two layers: the demo drifts further than the copy
+// against the swipe, which gives the pager depth without any chrome. With
+// Reduce Motion on, pages only cross-fade (no drift or scale).
 function Page({
   index,
+  current,
   progress,
   width,
-  children,
+  height,
+  demo,
+  step,
+  title,
+  body,
 }: {
   index: number;
+  // Off-screen pages are hidden from screen readers (they're faded out).
+  current: boolean;
   progress: SharedValue<number>;
   width: number;
-  children: ReactNode;
+  height: number;
+  demo: ReactNode;
+  step: string;
+  title: ReactNode;
+  body: string;
 }) {
-  const style = useAnimatedStyle(() => {
+  const reduceMotion = useReducedMotion();
+  const demoStyle = useAnimatedStyle(() => {
     const input = [index - 1, index, index + 1];
+    const opacity = interpolate(progress.value, input, [0, 1, 0], Extrapolation.CLAMP);
+    if (reduceMotion) return { opacity };
     return {
-      opacity: interpolate(progress.value, input, [0.35, 1, 0.35], Extrapolation.CLAMP),
+      opacity,
       transform: [
-        {
-          translateX: interpolate(
-            progress.value,
-            input,
-            [width * 0.12, 0, -width * 0.12],
-            Extrapolation.CLAMP
-          ),
-        },
+        { translateX: interpolate(progress.value, input, [width * 0.35, 0, -width * 0.35], Extrapolation.CLAMP) },
+        { scale: interpolate(progress.value, input, [0.94, 1, 0.94], Extrapolation.CLAMP) },
+      ],
+    };
+  });
+  const copyStyle = useAnimatedStyle(() => {
+    const input = [index - 1, index, index + 1];
+    const opacity = interpolate(progress.value, input, [0, 1, 0], Extrapolation.CLAMP);
+    if (reduceMotion) return { opacity };
+    return {
+      opacity,
+      transform: [
+        { translateX: interpolate(progress.value, input, [width * 0.12, 0, -width * 0.12], Extrapolation.CLAMP) },
       ],
     };
   });
   return (
-    <View style={{ width, paddingHorizontal: 26 }}>
-      <Animated.View style={[{ flex: 1, justifyContent: "center", gap: 26 }, style]}>
-        {children}
+    <View
+      style={{ width, height, paddingHorizontal: 28 }}
+      accessibilityElementsHidden={!current}
+      importantForAccessibility={current ? "auto" : "no-hide-descendants"}
+    >
+      {/* The looping demo is illustration (sample names and times), so screen
+          readers get the headline and body below instead. */}
+      <Animated.View
+        style={[{ flex: 1, justifyContent: "center" }, demoStyle]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        {demo}
+      </Animated.View>
+      {/* Display sizes are capped so the copy can't push the demo off the page. */}
+      <Animated.View style={[{ paddingBottom: 28 }, copyStyle]}>
+        <Text
+          maxFontSizeMultiplier={1.5}
+          style={{
+            fontFamily: font.medium,
+            fontSize: 12,
+            letterSpacing: 1.2,
+            textTransform: "uppercase",
+            color: color.sage,
+            marginBottom: 10,
+          }}
+        >
+          {step}
+        </Text>
+        <Text
+          accessibilityRole="header"
+          maxFontSizeMultiplier={1.2}
+          style={{ fontFamily: font.serif, fontSize: 44, lineHeight: 46, color: "#fff", letterSpacing: -0.5 }}
+        >
+          {title}
+        </Text>
+        <Text
+          maxFontSizeMultiplier={1.6}
+          style={{
+            fontFamily: font.light,
+            fontSize: 16,
+            lineHeight: 23,
+            color: color.whiteAlpha.a72,
+            marginTop: 12,
+            maxWidth: 330,
+          }}
+        >
+          {body}
+        </Text>
       </Animated.View>
     </View>
   );
 }
 
-const STEPS: { icon: IconName; title: string; desc: string }[] = [
-  { icon: "Plus", title: "Add your medications", desc: "Name, dose and time — once." },
-  { icon: "Bell", title: "Get gentle reminders", desc: "We nudge you when it's time." },
-  { icon: "Check", title: "Check them off", desc: "Tap to mark each dose taken." },
-];
+const accent = (t: string) => <Text style={{ fontFamily: font.serifItalic, color: color.sage }}>{t}</Text>;
 
 export default function OnboardingScreen() {
   const params = useLocalSearchParams<{ step: string }>();
@@ -118,6 +181,8 @@ export default function OnboardingScreen() {
   const progress = useSharedValue(initialPage);
   const lastPage = useSharedValue(initialPage);
   const [page, setPage] = useState(initialPage);
+  // Pages fill the pager's height (a horizontal ScrollView won't stretch them).
+  const [pagerH, setPagerH] = useState(0);
   const positioned = useRef(false);
   const isLast = page === TOTAL - 1;
 
@@ -190,15 +255,19 @@ export default function OnboardingScreen() {
           >
             <Pressable
               onPress={goBack}
-              hitSlop={8}
+              hitSlop={10}
               style={{ marginLeft: -6 }}
               accessibilityRole="button"
               accessibilityLabel="Back"
             >
               <Icon name="ChevronLeft" size={26} color="#FFFFFF" />
             </Pressable>
-            <Pressable onPress={finish} hitSlop={8} accessibilityRole="button">
-              <Text style={{ fontFamily: font.regular, fontSize: 14, color: color.whiteAlpha.a60 }}>
+            <Pressable
+              onPress={finish}
+              hitSlop={{ top: 13, bottom: 13, left: 12, right: 12 }}
+              accessibilityRole="button"
+            >
+              <Text maxFontSizeMultiplier={1.6} style={{ fontFamily: font.regular, fontSize: 14, color: color.whiteAlpha.a60 }}>
                 Skip
               </Text>
             </Pressable>
@@ -213,7 +282,8 @@ export default function OnboardingScreen() {
             scrollEventThrottle={16}
             onScroll={onScroll}
             contentOffset={{ x: initialPage * width, y: 0 }}
-            onLayout={() => {
+            onLayout={(e) => {
+              setPagerH(e.nativeEvent.layout.height);
               // contentOffset isn't honoured everywhere (Android) — position
               // once, without animation, on first layout.
               if (positioned.current || initialPage === 0) return;
@@ -222,137 +292,45 @@ export default function OnboardingScreen() {
             }}
             style={{ flex: 1 }}
           >
-            <Page index={0} progress={progress} width={width}>
-              <Animated.View entering={rise(0)}>
-                <GlassCard
-                  variant="glass"
-                  style={{ padding: 30, alignItems: "center", gap: 18 }}
-                >
-                  <View
-                    style={{
-                      width: 96,
-                      height: 96,
-                      borderRadius: 26,
-                      backgroundColor: color.whiteAlpha.a14,
-                      borderWidth: 1,
-                      borderColor: color.whiteAlpha.a25,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Icon name="Pill" size={48} color="#fff" strokeWidth={1.6} />
-                  </View>
-                  <Pill tone="glass">Today · 4 doses</Pill>
-                </GlassCard>
-              </Animated.View>
-              <View>
-                <Animated.Text
-                  entering={rise(1)}
-                  style={{ fontFamily: font.serif, fontSize: 34, color: "#fff", lineHeight: 38 }}
-                >
-                  Your medications,{"\n"}
-                  <Text style={{ fontFamily: font.serifItalic, color: color.sage }}>organized</Text>.
-                </Animated.Text>
-                <Animated.Text
-                  entering={rise(2)}
-                  style={{
-                    fontFamily: font.light,
-                    fontSize: 16,
-                    color: color.whiteAlpha.a72,
-                    marginTop: 12,
-                  }}
-                >
-                  Every dose, every day — in one calm place.
-                </Animated.Text>
-              </View>
-            </Page>
-
-            <Page index={1} progress={progress} width={width}>
-              <Animated.Text
-                entering={rise(0)}
-                style={{ fontFamily: font.serif, fontSize: 34, color: "#fff" }}
-              >
-                How it works.
-              </Animated.Text>
-              <View style={{ gap: 14 }}>
-                {STEPS.map((s, i) => (
-                  <Animated.View key={s.title} entering={rise(i + 1)}>
-                    <GlassCard
-                      variant="glass"
-                      style={{ padding: 18, flexDirection: "row", alignItems: "center", gap: 14 }}
-                    >
-                      <View
-                        style={{
-                          width: 46,
-                          height: 46,
-                          borderRadius: 13,
-                          backgroundColor: color.teal,
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <Icon name={s.icon} size={22} color="#fff" />
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontFamily: font.medium, fontSize: 16, color: "#fff" }}>
-                          {s.title}
-                        </Text>
-                        <Text
-                          style={{
-                            fontFamily: font.regular,
-                            fontSize: 13,
-                            color: color.whiteAlpha.a66,
-                          }}
-                        >
-                          {s.desc}
-                        </Text>
-                      </View>
-                    </GlassCard>
-                  </Animated.View>
-                ))}
-              </View>
-            </Page>
-
-            <Page index={2} progress={progress} width={width}>
-              <Animated.View entering={rise(0)}>
-                <GlassCard
-                  variant="glass"
-                  style={{ padding: 30, alignItems: "center", gap: 16 }}
-                >
-                  <View
-                    style={{
-                      width: 84,
-                      height: 84,
-                      borderRadius: 42,
-                      backgroundColor: color.whiteAlpha.a14,
-                      borderWidth: 1,
-                      borderColor: color.whiteAlpha.a25,
-                      alignItems: "center",
-                      justifyContent: "center",
-                    }}
-                  >
-                    <Icon name="Bell" size={40} color="#fff" strokeWidth={1.6} />
-                  </View>
-                  <Text style={{ fontFamily: font.serif, fontSize: 28, color: "#fff" }}>
-                    Stay on schedule.
-                  </Text>
-                  <Text
-                    style={{
-                      fontFamily: font.light,
-                      fontSize: 15,
-                      color: color.whiteAlpha.a72,
-                      textAlign: "center",
-                    }}
-                  >
-                    Allow notifications so we can remind you the moment a dose is due.
-                  </Text>
-                </GlassCard>
-              </Animated.View>
-            </Page>
+            <Page
+              index={0}
+              current={page === 0}
+              progress={progress}
+              width={width}
+              height={pagerH}
+              step="1 of 3 · Add"
+              demo={<AddDemo active={page === 0} />}
+              title={<>Add it once,{"\n"}{accent("that's it")}.</>}
+              body="Type the name, dose and time, or scan the label. Medications and supplements both work."
+            />
+            <Page
+              index={1}
+              current={page === 1}
+              progress={progress}
+              width={width}
+              height={pagerH}
+              step="2 of 3 · Check off"
+              demo={<CheckDemo active={page === 1} />}
+              title={<>Tap when{"\n"}it&apos;s {accent("taken")}.</>}
+              body="Check off each dose and watch your week fill in. That's all there is to remember."
+            />
+            <Page
+              index={2}
+              current={page === 2}
+              progress={progress}
+              width={width}
+              height={pagerH}
+              step="3 of 3 · Reminders"
+              demo={<NudgeDemo active={page === 2} />}
+              title={<>We&apos;ll nudge{"\n"}you on {accent("time")}.</>}
+              body="A quiet reminder at each dose time. Lock-screen text stays private unless you choose to show names."
+            />
           </Animated.ScrollView>
 
           <Animated.View entering={rise(3)} style={{ gap: 18, paddingHorizontal: 26 }}>
-            <Dots progress={progress} />
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <Dots progress={progress} />
+            </View>
             <View style={{ gap: 12 }}>
               {/* Keyed so the label cross-fades when the last slide arrives. */}
               <Animated.View key={isLast ? "allow" : "continue"} entering={FadeIn.duration(220)}>
@@ -365,8 +343,19 @@ export default function OnboardingScreen() {
                   </Button>
                 )}
               </Animated.View>
-              <Animated.View style={notNowStyle} pointerEvents={isLast ? "auto" : "none"}>
-                <Pressable onPress={finish} hitSlop={8} disabled={!isLast} accessibilityRole="button">
+              <Animated.View
+                style={notNowStyle}
+                pointerEvents={isLast ? "auto" : "none"}
+                // Invisible until the last slide, so keep it from screen readers too.
+                accessibilityElementsHidden={!isLast}
+                importantForAccessibility={isLast ? "auto" : "no-hide-descendants"}
+              >
+                <Pressable
+                  onPress={finish}
+                  hitSlop={{ top: 10, bottom: 13, left: 16, right: 16 }}
+                  disabled={!isLast}
+                  accessibilityRole="button"
+                >
                   <Text
                     style={{
                       fontFamily: font.regular,

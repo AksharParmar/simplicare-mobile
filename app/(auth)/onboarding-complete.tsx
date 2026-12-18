@@ -1,7 +1,7 @@
 // Post-sign-up confirmation screen -> Home.
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { Text, View } from "react-native";
+import { ScrollView, Text, View } from "react-native";
 import Animated, {
   FadeInDown,
   useAnimatedStyle,
@@ -11,7 +11,9 @@ import Animated, {
   withTiming,
 } from "react-native-reanimated";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { requestPermissions } from "../../lib/notifications";
+import { requestPermissions, setShowMedNames } from "../../lib/notifications";
+import { DEFAULT_TAILOR, TailorSetup } from "../../src/components/feature/TailorSetup";
+import { setFocus, setFollowUpDefault } from "../../src/utils/profile-prefs";
 import { ForestBackground } from "../../src/components/layout/ForestBackground";
 import { Button } from "../../src/components/primitives/Button";
 import { Icon } from "../../src/components/primitives/Icon";
@@ -29,6 +31,8 @@ export default function OnboardingComplete() {
   const params = useLocalSearchParams<{ migrated?: string }>();
   const migrated = Number(params.migrated ?? "0");
   const [continuing, setContinuing] = useState(false);
+  // Accounts tailor here (guests do it on the setup screen).
+  const [tailor, setTailor] = useState(DEFAULT_TAILOR);
 
   // Celebratory check: springs up from nothing with a small overshoot, with a
   // success haptic timed to land with it.
@@ -55,6 +59,9 @@ export default function OnboardingComplete() {
   const onContinue = async () => {
     setContinuing(true);
     try {
+      await setFocus(tailor.focus);
+      await setShowMedNames(tailor.showNames);
+      await setFollowUpDefault(tailor.followUp);
       // Best moment to ask for notifications — the user just opted into the app.
       await requestPermissions();
     } finally {
@@ -66,7 +73,10 @@ export default function OnboardingComplete() {
   return (
     <ForestBackground>
       <SafeAreaView style={{ flex: 1 }} edges={["top", "bottom"]}>
-        <View style={{ flex: 1, paddingHorizontal: 26, paddingBottom: 32, justifyContent: "space-between" }}>
+        <ScrollView
+          contentContainerStyle={{ flexGrow: 1, paddingHorizontal: 26, paddingTop: 24, paddingBottom: 32, gap: 28 }}
+          showsVerticalScrollIndicator={false}
+        >
           <View style={{ flex: 1, justifyContent: "center" }}>
             <View style={{ width: 72, height: 72, marginBottom: 28 }}>
               <Animated.View
@@ -120,7 +130,7 @@ export default function OnboardingComplete() {
                 marginTop: 14,
               }}
             >
-              Let&apos;s add your first medication.
+              Tailor it in a few taps. You can change any of this later in You.
             </Animated.Text>
 
             {migrated > 0 ? (
@@ -131,12 +141,15 @@ export default function OnboardingComplete() {
               </Animated.View>
             ) : null}
           </View>
+          <Animated.View entering={enter(2)}>
+            <TailorSetup value={tailor} onChange={setTailor} />
+          </Animated.View>
           <Animated.View entering={enter(3)}>
             <Button onPress={onContinue} loading={continuing}>
-              Go to my medications
+              {tailor.focus === "supplements" ? "Go to my routine" : "Go to my medications"}
             </Button>
           </Animated.View>
-        </View>
+        </ScrollView>
       </SafeAreaView>
     </ForestBackground>
   );

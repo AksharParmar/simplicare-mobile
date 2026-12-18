@@ -5,7 +5,9 @@
 //
 // Request body (JSON): {
 //   messages: [{ role: "user"|"assistant", content: string }],   // recent turns
-//   meds?: [{ name, dosage, frequency, times: string[] }]         // user context
+//   meds?: [{ name, dosage, frequency, times: string[],            // user context
+//             kind?: "medication"|"supplement", asNeeded?: boolean,
+//             endDate?: "YYYY-MM-DD" }]
 // }
 // Response body (JSON): { reply: string }  (reply is "" on failure)
 //
@@ -29,8 +31,9 @@ const GUARDRAILS =
   "\n\nSCOPE — you ONLY help with: " +
   "(1) the user's own medications and schedule in the app (their list, times, doses, " +
   "intervals, what 'twice daily' or 'every 3 days' means, how to add/edit/scan a med); " +
-  "(2) medications in general — what a drug is typically used for, how it's usually taken, " +
-  "common side effects, and general drug-interaction information; and " +
+  "(2) medications and dietary supplements in general — what one is typically used for, how " +
+  "it's usually taken, common side effects, and general interaction information, including " +
+  "between supplements and medications; and " +
   "(3) how to use the SimpliCare app itself. " +
   "\n\nREJECT everything else. If a question is not about medications, side effects, the " +
   "user's medication schedule, or the SimpliCare app (e.g. weather, math, coding, news, " +
@@ -47,8 +50,12 @@ const GUARDRAILS =
   "pain, trouble breathing, thoughts of self-harm), tell them to call their local emergency " +
   "number or poison control right away, before anything else. " +
   "\n\nGROUNDING: base general medication information only on well-established facts from " +
-  "official drug labeling (FDA / manufacturer prescribing information) and standard " +
-  "pharmacist references, and briefly name the source type (e.g. 'per the FDA label'). " +
+  "official drug labeling (FDA / manufacturer prescribing information), NIH Office of Dietary " +
+  "Supplements fact sheets for supplements, and standard pharmacist references, and briefly " +
+  "name the source type (e.g. 'per the FDA label'). Never recommend a supplement for a " +
+  "condition. When the list mixes medications and supplements and the question touches both, " +
+  "mention any well-known interaction between them and suggest confirming with a pharmacist. " +
+  "As-needed items have no schedule: never say when it's OK to take another dose. " +
   "If you are not confident, or the answer depends on the person, say so plainly instead of " +
   "guessing. Never invent dosing numbers. " +
   "\n\nDISCLAIMER: whenever a reply includes information about a medication, side effect " +
@@ -72,24 +79,44 @@ function readBody(req) {
   }
 }
 
-// Coerce a client-supplied field to a short, single-line string.
+// Coerce a client-supplied field to a short, single-line string. Strips every
+// control / line-separator character (not just \r\n, so U+2028 etc. can't
+// start a fake line) and angle brackets (so nothing can close the
+// <user_medications> tag), plus the square brackets the [kind] tag uses.
 function clip(v, fallback) {
   if (typeof v !== "string" && typeof v !== "number") return fallback;
-  const s = String(v).replace(/[\r\n<>]+/g, " ").trim().slice(0, MAX_FIELD);
+  const s = String(v)
+    .replace(/[\p{Cc}\p{Cf}\u2028\u2029<>\[\]]+/gu, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, MAX_FIELD);
   return s || fallback;
+}
+
+// A real calendar date in YYYY-MM-DD form, or "" (so "9999-99-99" is dropped).
+function validDate(v) {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return "";
+  const d = new Date(`${v}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === v ? v : "";
 }
 
 function medsContext(meds) {
   if (!Array.isArray(meds) || !meds.length) {
     return "<user_medications>\nThe user currently has no medications saved in the app.\n</user_medications>";
   }
-  const lines = meds.slice(0, MAX_MEDS).map((m) => {
+  const items = meds.slice(0, MAX_MEDS).filter((m) => m && typeof m === "object");
+  if (!items.length) {
+    return "<user_medications>\nThe user currently has no medications saved in the app.\n</user_medications>";
+  }
+  const lines = items.map((m) => {
     const times = Array.isArray(m?.times)
       ? m.times.slice(0, MAX_TIMES).map((t) => clip(t, "")).filter(Boolean)
       : [];
-    return `- ${clip(m?.name, "Unknown")} (${clip(m?.dosage, "?")}), ${clip(m?.frequency, "?")}, at ${
-      times.length ? times.join(", ") : "no set time"
-    }`;
+    const kind = m?.kind === "supplement" ? "supplement" : "medication";
+    const when = m?.asNeeded === true ? "as needed" : `${clip(m?.frequency, "?")}, at ${times.length ? times.join(", ") : "no set time"}`;
+    const end = validDate(m?.endDate);
+    const until = end ? `, until ${end}` : "";
+    return `- [${kind}] ${clip(m?.name, "Unknown")} (${clip(m?.dosage, "?")}), ${when}${until}`;
   });
   return `<user_medications>\nThe user's saved medications:\n${lines.join("\n")}\n</user_medications>`;
 }

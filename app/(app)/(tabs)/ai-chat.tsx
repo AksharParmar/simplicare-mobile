@@ -49,6 +49,7 @@ import {
 } from "../../../lib/chat-history";
 import { useAuth } from "../../../lib/auth-context";
 import { useStore } from "../../../lib/store";
+import { AiConsentSheet } from "../../../src/components/feature/AiConsentSheet";
 import { CloudGate } from "../../../src/components/feature/CloudGate";
 import { VerifyEmailGate } from "../../../src/components/feature/VerifyEmailGate";
 import { ForestBackground } from "../../../src/components/layout/ForestBackground";
@@ -57,6 +58,13 @@ import { Pill } from "../../../src/components/primitives/Pill";
 import { usePressScale } from "../../../src/hooks/usePressScale";
 import { pressScale, spring, timing } from "../../../src/theme/motion";
 import { color, font } from "../../../src/theme/tokens";
+import {
+  type AiConsent,
+  getAiConsent,
+  peekAiConsent,
+  setAiConsent,
+  subscribeAiConsent,
+} from "../../../src/utils/ai-consent";
 import { haptic } from "../../../src/utils/haptics";
 
 // Clearance so the input bar floats above the absolute FloatingTabBar
@@ -144,6 +152,25 @@ function suggestionsFor(meds: Medication[]): string[] {
       "How do I add a medication?",
       "What does “twice daily” mean?",
       "How do reminders work?",
+    ];
+  }
+  const supps = meds.filter((m) => m.kind === "supplement");
+  const rx = meds.filter((m) => m.kind === "medication");
+  // Mixed lists lead with the question people most often miss.
+  if (supps.length && rx.length) {
+    return [
+      `Can ${supps[0].name} interact with ${rx[0].name}?`,
+      "What do I take in the morning?",
+      `What is ${rx[0].name} used for?`,
+      `Should ${supps[0].name} be taken with food?`,
+    ];
+  }
+  if (supps.length) {
+    return [
+      "What's in my routine today?",
+      `What is ${supps[0].name} usually taken for?`,
+      `Is ${supps[0].name} better with food?`,
+      "Can supplements interact with medications?",
     ];
   }
   return [
@@ -425,6 +452,12 @@ export default function AIChatScreen() {
   // Messages at or past this index play their entrance; anything loaded in
   // bulk (restored or switched-to history) sets it past the end.
   const [enterFrom, setEnterFrom] = useState(0);
+  // Nothing is sent to the AI until the user allows it (App Store 5.1.2(i)).
+  // The screen itself stays fully usable either way.
+  const [consent, setConsent] = useState<AiConsent | undefined>(peekAiConsent);
+  const [consentOpen, setConsentOpen] = useState(false);
+  // The message waiting on the consent answer (typed text or a tapped chip).
+  const pendingRef = useRef<string | null>(null);
 
   const historyPress = usePressScale(pressScale.icon);
   const sendPress = usePressScale(pressScale.icon);
@@ -458,6 +491,13 @@ export default function AIChatScreen() {
         .catch(() => {});
     }, [user, store])
   );
+
+  useEffect(() => {
+    getAiConsent()
+      .then(setConsent)
+      .catch(() => setConsent("unset"));
+    return subscribeAiConsent(setConsent);
+  }, []);
 
   // Restore this account's recent (<7 days) chats on open, resuming the most
   // recent conversation. Older chats live in the history panel.
@@ -515,6 +555,38 @@ export default function AIChatScreen() {
   const send = async (text: string) => {
     const content = text.trim();
     if (!content || sending) return;
+    const current = consent ?? (await getAiConsent().catch(() => "unset" as const));
+    if (current !== "granted") {
+      // Ask first; the typed text stays in the box until it's actually sent.
+      pendingRef.current = content;
+      Keyboard.dismiss();
+      setConsentOpen(true);
+      return;
+    }
+    deliver(content);
+  };
+
+  const allowAi = () => {
+    setConsentOpen(false);
+    setAiConsent(true).catch(() => {});
+    const pending = pendingRef.current;
+    pendingRef.current = null;
+    if (pending) deliver(pending);
+  };
+
+  const declineAi = () => {
+    setConsentOpen(false);
+    pendingRef.current = null;
+    setAiConsent(false).catch(() => {});
+  };
+
+  const closeConsent = useCallback(() => {
+    setConsentOpen(false);
+    pendingRef.current = null;
+  }, []);
+
+  const deliver = async (content: string) => {
+    if (sending) return;
     haptic.light();
     const next: ChatMessage[] = [...messages, { role: "user", content }];
     setMessages(next);
@@ -718,6 +790,44 @@ export default function AIChatScreen() {
             </Animated.View>
           ) : null}
 
+          {consent === "declined" ? (
+            <Animated.View
+              entering={FadeIn.duration(180)}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 8,
+                marginHorizontal: 20,
+                marginBottom: 4,
+                paddingHorizontal: 14,
+                paddingVertical: 10,
+                borderRadius: 14,
+                backgroundColor: "rgba(255,255,255,0.08)",
+              }}
+            >
+              <Icon name="Shield" size={14} color="rgba(255,255,255,0.7)" />
+              <Text
+                style={{
+                  flex: 1,
+                  fontFamily: font.regular,
+                  fontSize: 13,
+                  lineHeight: 18,
+                  color: "rgba(255,255,255,0.75)",
+                }}
+              >
+                AI sharing is off, so nothing gets sent.
+              </Text>
+              <Pressable
+                onPress={() => setConsentOpen(true)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel="Review AI sharing choice"
+              >
+                <Text style={{ fontFamily: font.medium, fontSize: 13, color: color.sage }}>Review</Text>
+              </Pressable>
+            </Animated.View>
+          ) : null}
+
           {/* Input bar — floats above the tab bar; hugs the keyboard when open */}
           <Animated.View
             style={[
@@ -911,6 +1021,14 @@ export default function AIChatScreen() {
             </ScrollView>
           </View>
         </HistoryDrawer>
+
+        <AiConsentSheet
+          visible={consentOpen}
+          purpose="chat"
+          onAllow={allowAi}
+          onDecline={declineAi}
+          onClose={closeConsent}
+        />
       </SafeAreaView>
     </ForestBackground>
   );

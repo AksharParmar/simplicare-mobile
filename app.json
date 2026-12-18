@@ -5,7 +5,10 @@
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
-    "scheme": ["simplicaremobile", "appwrite-callback-68913c5a0028dc9c044e"],
+    "scheme": [
+      "simplicaremobile",
+      "appwrite-callback-68913c5a0028dc9c044e"
+    ],
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
     "ios": {
@@ -13,6 +16,9 @@
       "bundleIdentifier": "com.aksharp21.simplicare-mobile",
       "infoPlist": {
         "ITSAppUsesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {

@@ -1,4 +1,7 @@
 // Shared types for the Store abstraction (Store, RawMed, RawAdherence, CreateMedInput).
+
+// What an entry is. Absent on records saved before the split; read as "medication".
+export type ItemKind = "medication" | "supplement";
 export type CreateMedInput = {
   name: string;
   dosage: string;
@@ -10,6 +13,15 @@ export type CreateMedInput = {
   timeOfDayISO: string;
   note?: string;
   notify?: boolean;
+  kind?: ItemKind;
+  // Taken only when needed: no scheduled doses, reminders or "missed" days.
+  asNeeded?: boolean;
+  // Last day of a course (YYYY-MM-DD, inclusive). Nothing is scheduled after it.
+  endDate?: string;
+  // Days of the week it's taken (0 = Sunday). Absent or all 7 means every day.
+  weekdays?: number[];
+  // One extra "still due" reminder 30 minutes later if it isn't checked off.
+  followUp?: boolean;
 };
 
 export type RawMed = {
@@ -23,6 +35,11 @@ export type RawMed = {
   timeOfDayISO: string;
   note?: string;
   notify?: boolean;
+  kind?: ItemKind;
+  asNeeded?: boolean;
+  endDate?: string;
+  weekdays?: number[];
+  followUp?: boolean;
   createdAt: string;
 };
 

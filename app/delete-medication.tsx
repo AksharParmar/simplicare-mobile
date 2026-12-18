@@ -3,7 +3,7 @@ import { useLocalSearchParams, useNavigationContainerRef, useRouter } from "expo
 import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
-import { cancelMedReminder } from "../lib/notifications";
+import { rescheduleAllReminders } from "../lib/notifications";
 import { useStore } from "../lib/store";
 import { AnimatedModal, type CloseModal } from "../src/components/layout/AnimatedModal";
 import { Button } from "../src/components/primitives/Button";
@@ -51,7 +51,7 @@ export default function DeleteMedication() {
     setError(null);
     try {
       await store.meds.remove(params.id);
-      await cancelMedReminder(params.id);
+      await rescheduleAllReminders(await store.meds.list());
       haptic.success();
       // From the list: close and stay there (it reloads on focus, dropping the
       // row). From Edit: close, then pop the deleted med's detail/edit screens

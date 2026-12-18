@@ -71,7 +71,20 @@ export type CalendarRange = "day" | "week" | "month";
 
 export const DEFAULT_CALENDAR_RANGE: CalendarRange = "week";
 
+// What the user mainly tracks. Only sets defaults and wording; each item's own
+// kind decides how it behaves, so this never hides or quiets a medication.
+export type Focus = "medications" | "supplements" | "both";
+
+export const DEFAULT_FOCUS: Focus = "medications";
+
+export const FOCUS_LABELS: Record<Focus, string> = {
+  medications: "Medications",
+  supplements: "Supplements",
+  both: "Both",
+};
+
 const KEY_ICON = "prefs.app-icon";
+const KEY_FOCUS = "prefs.focus";
 const KEY_PHOTO = "prefs.profile-photo";
 const KEY_ADD_ACTION = "prefs.add-action";
 const KEY_CALENDAR_STYLE = "prefs.calendar-style";
@@ -141,4 +154,53 @@ export async function getProfilePhoto(): Promise<string | null> {
 
 export async function setProfilePhoto(uri: string | null): Promise<void> {
   await storage.set<string | null>(KEY_PHOTO, uri);
+}
+
+// In-memory mirror of the focus pref so the tab bar and screens can render the
+// right wording on their first frame and update together when it changes.
+// null = never chosen (inferred from the user's items), undefined = not read yet.
+let focusCache: Focus | null | undefined;
+const focusListeners = new Set<(f: Focus | null) => void>();
+
+export async function getSavedFocus(): Promise<Focus | null> {
+  if (focusCache === undefined) {
+    const stored = await storage.get<Focus | null>(KEY_FOCUS, null);
+    if (focusCache === undefined) focusCache = stored;
+  }
+  return focusCache ?? null;
+}
+
+export function peekSavedFocus(): Focus | null {
+  return focusCache ?? null;
+}
+
+export async function setFocus(focus: Focus): Promise<void> {
+  focusCache = focus;
+  focusListeners.forEach((l) => l(focus));
+  await storage.set<Focus>(KEY_FOCUS, focus);
+}
+
+export function subscribeFocus(listener: (f: Focus | null) => void): () => void {
+  focusListeners.add(listener);
+  return () => {
+    focusListeners.delete(listener);
+  };
+}
+
+// For users who never chose: all supplements reads as supplements, anything
+// else keeps today's medication-first app.
+export function inferFocus(kinds: ("medication" | "supplement")[]): Focus {
+  return kinds.length > 0 && kinds.every((k) => k === "supplement") ? "supplements" : DEFAULT_FOCUS;
+}
+
+// Whether new medications get a "still due" follow-up by default. Set during
+// onboarding ("How firm should reminders be?"). Supplements never get one.
+const KEY_FOLLOW_UP = "prefs.follow-up-default";
+
+export async function getFollowUpDefault(): Promise<boolean> {
+  return storage.get<boolean>(KEY_FOLLOW_UP, true);
+}
+
+export async function setFollowUpDefault(on: boolean): Promise<void> {
+  await storage.set<boolean>(KEY_FOLLOW_UP, on);
 }

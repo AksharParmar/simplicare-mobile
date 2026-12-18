@@ -1,5 +1,5 @@
 import dayjs, { type Dayjs } from "dayjs";
-import type { RawAdherence, RawMed } from "../store/types";
+import type { ItemKind, RawAdherence, RawMed } from "../store/types";
 import { bucketForHHmm, type BucketKey, formatHHmmTo12h, intervalDaysOf } from "../../src/utils/time";
 
 // UI-facing shape used by screens.
@@ -19,6 +19,12 @@ export type Medication = {
   taken: boolean;
   note?: string;
   notify: boolean;
+  kind: ItemKind;
+  asNeeded: boolean;
+  endDate?: string;
+  // Set only when limited to some days of the week (0 = Sunday).
+  weekdays?: number[];
+  followUp: boolean;
   createdAt: string;
 };
 
@@ -32,7 +38,10 @@ export function toMedication(raw: RawMed, taken: boolean): Medication {
     name: raw.name,
     dose: raw.dosage,
     dosage: raw.dosage,
-    freq: prettyFrequency(raw.frequency),
+    freq:
+      raw.weekdays?.length && raw.weekdays.length < 7
+        ? `${prettyFrequency(raw.frequency).replace(" daily", "")} · ${weekdayLabel(raw.weekdays)}`
+        : prettyFrequency(raw.frequency),
     time: formatHHmmTo12h(times[0]),
     timeHHmm: times[0],
     times,
@@ -41,6 +50,11 @@ export function toMedication(raw: RawMed, taken: boolean): Medication {
     taken,
     note: raw.note,
     notify: raw.notify ?? true,
+    kind: raw.kind ?? "medication",
+    asNeeded: raw.asNeeded ?? raw.frequency === "prn",
+    endDate: raw.endDate || undefined,
+    weekdays: raw.weekdays?.length && raw.weekdays.length < 7 ? [...raw.weekdays].sort() : undefined,
+    followUp: raw.followUp ?? false,
     createdAt: raw.createdAt,
   };
 }
@@ -89,6 +103,10 @@ export function prettyFrequency(freq: string): string {
       return "Twice daily";
     case "thrice":
       return "3× daily";
+    case "prn":
+      return "As needed";
+    case "every:7":
+      return "Weekly";
     default: {
       const n = intervalDaysOf(freq);
       if (n) return `Every ${n} days`;
@@ -119,9 +137,13 @@ export function earliestCreatedDay(meds: Medication[]): Dayjs | null {
 // day it was created; after that daily meds are always active and interval
 // meds fall every N days, anchored (day 0) on the creation date.
 export function isActiveOn(med: Medication, date: Dayjs): boolean {
+  // As-needed items are logged, never scheduled.
+  if (med.asNeeded) return false;
   const created = createdDayOf(med);
   const day = date.startOf("day");
   if (created && day.isBefore(created)) return false;
+  if (med.endDate && day.isAfter(dayjs(med.endDate), "day")) return false;
+  if (med.weekdays && !med.weekdays.includes(day.day())) return false;
   if (!med.intervalDays) return true;
   const anchor = created ?? dayjs().startOf("day");
   const diff = day.diff(anchor, "day");
@@ -189,4 +211,36 @@ export function outcomeOf(t: DayTally): DayOutcome {
 
 export function sortByTime(meds: Medication[]): Medication[] {
   return [...meds].sort((a, b) => a.timeHHmm.localeCompare(b.timeHHmm));
+}
+
+// ── Courses (an item with an end date) ──
+
+export type CourseProgress = { day: number; total: number; daysLeft: number; done: boolean };
+
+// "Day 3 of 7" for a course, counted from the day it was added. Null for
+// open-ended items.
+export function courseProgress(med: Medication, on: Dayjs = dayjs()): CourseProgress | null {
+  if (!med.endDate) return null;
+  const start = createdDayOf(med) ?? on.startOf("day");
+  const end = dayjs(med.endDate).startOf("day");
+  const total = end.diff(start, "day") + 1;
+  const day = on.startOf("day").diff(start, "day") + 1;
+  return { day: Math.min(Math.max(day, 1), total), total, daysLeft: Math.max(end.diff(on.startOf("day"), "day"), 0), done: on.startOf("day").isAfter(end) };
+}
+
+// End date for a course of `days` days starting today (inclusive).
+export function endDateForDays(days: number, from: Dayjs = dayjs()): string {
+  return from.startOf("day").add(days - 1, "day").format("YYYY-MM-DD");
+}
+
+const WEEKDAY_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+// "Mon, Wed, Fri" / "Weekdays" / "Weekends".
+export function weekdayLabel(days: number[]): string {
+  const set = [...new Set(days)].sort();
+  const key = set.join(",");
+  if (key === "1,2,3,4,5") return "Weekdays";
+  if (key === "0,6") return "Weekends";
+  if (set.length === 1) return `${WEEKDAY_SHORT[set[0]]}s`;
+  return set.map((d) => WEEKDAY_SHORT[d]).join(", ");
 }

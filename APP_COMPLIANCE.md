@@ -52,12 +52,13 @@ gives you its standard EULA by default), but linking it from the listing is good
    `src/utils/storage.ts`), which is encryption beyond what the OS provides for HTTPS.
    That probably means the answer should be `true`, followed by the mass-market
    self-classification Apple/BIS ask about. Worth confirming before submission.
-2. **Consent before sharing data with third-party AI (Guideline 5.1.2(i)).** Apple now asks
-   apps to disclose when personal data goes to third-party AI and get explicit permission
-   first. The assistant and scanner send chat text / label photos to Anthropic with no
-   in-app consent step (only the privacy policy mentions it). A one-time "this will be
-   sent to our AI provider" confirmation before first use would close the gap. It's a new
-   feature, so say the word and I'll add it.
+2. **Consent before sharing data with third-party AI (Guideline 5.1.2(i)).** Done: before
+   the first chat message or label scan, a one-time sheet (`AiConsentSheet`) says what is
+   sent (question and chat, medication/supplement list with doses and schedule, label
+   photos), to whom (Claude by Anthropic, via our Appwrite backend), that it isn't used for
+   training, and that it's optional. "Not now" sends nothing. The choice is stored encrypted
+   and versioned (`src/utils/ai-consent.ts`, bump `AI_CONSENT_VERSION` to re-ask) and can be
+   turned off in You → AI data sharing.
 
 ## 3. Google Play
 
@@ -76,6 +77,6 @@ gives you its standard EULA by default), but linking it from the listing is good
 - [ ] Host `terms-of-service.md`; add its URL to both store listings.
 - [ ] Redeploy the landing site if `privacy-policy.md` changes.
 - [ ] Decide the encryption-export answer (§2.1).
-- [ ] Decide on an AI-consent step (§2.2) and an AI "report response" action (§3).
+- [x] AI-consent step (§2.2). Still decide on an AI "report response" action (§3).
 - [ ] Fill App Privacy / Data safety using the tables above.
 - [ ] Add a mailing address to the policy and terms if a store asks for one.

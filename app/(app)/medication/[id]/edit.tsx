@@ -2,6 +2,7 @@
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -13,11 +14,19 @@ import {
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { type Medication, toMedication } from "../../../../lib/api/medications";
-import { scheduleMedReminder } from "../../../../lib/notifications";
+import { rescheduleAllReminders } from "../../../../lib/notifications";
 import { useStore } from "../../../../lib/store";
 import { DoseTimes } from "../../../../src/components/feature/DoseTimes";
 import { type Freq, FrequencyPicker, freqValue } from "../../../../src/components/feature/FrequencyPicker";
 import { IntervalDaysField } from "../../../../src/components/feature/IntervalDaysField";
+import { KindPicker } from "../../../../src/components/feature/KindPicker";
+import {
+  AsNeededPicker,
+  CourseField,
+  FollowUpToggle,
+  WeekdayPicker,
+} from "../../../../src/components/feature/ScheduleFields";
+import type { ItemKind } from "../../../../src/utils/item-kind";
 import { LightBackground } from "../../../../src/components/layout/LightBackground";
 import { NavHeader } from "../../../../src/components/layout/NavHeader";
 import { Button } from "../../../../src/components/primitives/Button";
@@ -53,6 +62,17 @@ export default function MedicationEdit() {
   const [intervalDays, setIntervalDays] = useState(2);
   const [times, setTimes] = useState<string[]>(["08:00"]);
   const [note, setNote] = useState("");
+  const [kind, setKind] = useState<ItemKind>("medication");
+  const [asNeeded, setAsNeeded] = useState(false);
+  // "" means cleared, so the update removes a previous end date.
+  const [endDate, setEndDate] = useState<string | undefined>();
+  const [courseOpen, setCourseOpen] = useState(false);
+  const [weekdays, setWeekdays] = useState<number[]>([]);
+  const [followUp, setFollowUp] = useState(false);
+  // Remembered so switching a medication to a supplement can say what changes.
+  const [loadedKind, setLoadedKind] = useState<ItemKind>("medication");
+  const perDay = freq === "once" || freq === "twice" || freq === "thrice";
+  const supplement = kind === "supplement";
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
   const nameRef = useRef<TextInputInstance>(null);
@@ -81,12 +101,18 @@ export default function MedicationEdit() {
       const m = toMedication(doc, false);
       setName(m.name);
       setDose(m.dose);
-      const f = freqValue(doc.frequency);
+      const f = m.asNeeded ? "once" : freqValue(doc.frequency);
       setFreq(f);
       if (f === "custom") setCustomFreq(doc.frequency);
+      setAsNeeded(m.asNeeded);
+      setEndDate(m.endDate);
       if (f === "everyX") setIntervalDays(intervalDaysOf(doc.frequency) ?? 2);
       setTimes(m.times);
       setNote(m.note ?? "");
+      setKind(m.kind);
+      setLoadedKind(m.kind);
+      setWeekdays(m.weekdays ?? []);
+      setFollowUp(m.followUp);
       setMed(m);
     }).catch((e) => {
       // Deleted underneath us (the delete flow pops this screen).
@@ -100,21 +126,25 @@ export default function MedicationEdit() {
   const fail = (msg: string) => {
     haptic.error();
     setError(msg);
+    // iOS ignores live regions; speak the error so VoiceOver users hear it.
+    AccessibilityInfo.announceForAccessibility(msg);
   };
 
   const onSave = async () => {
     setError(null);
     if (!med) return;
-    if (!name.trim() || !dose.trim()) {
+    if (!name.trim() || (!supplement && !dose.trim())) {
       // Bring the first empty field back into view.
       scrollRef.current?.scrollTo({ y: 0, animated: true });
       (name.trim() ? doseRef : nameRef).current?.focus();
-      return fail("Name and dosage are required.");
+      return fail(supplement ? "Give the supplement a name." : "Name and dosage are required.");
     }
-    if (freq === "custom" && !customFreq.trim()) return fail("Describe the frequency.");
-    if (times.some((t) => nextOccurrenceISO(t) === null))
-      return fail("Please set a valid time for each dose.");
-    if (hasDuplicateTimes(times)) return fail("Two doses are set to the same time.");
+    if (!asNeeded) {
+      if (freq === "custom" && !customFreq.trim()) return fail("Describe the frequency.");
+      if (times.some((t) => nextOccurrenceISO(t) === null))
+        return fail("Please set a valid time for each dose.");
+      if (hasDuplicateTimes(times)) return fail("Two doses are set to the same time.");
+    }
     const iso = nextOccurrenceISO(times[0])!;
 
     setSaving(true);
@@ -122,14 +152,24 @@ export default function MedicationEdit() {
       const updated = await store.meds.update(med.id, {
         name: name.trim(),
         dosage: dose.trim(),
-        frequency:
-          freq === "custom" ? customFreq.trim() : freq === "everyX" ? `every:${intervalDays}` : freq,
+        frequency: asNeeded
+          ? "prn"
+          : freq === "custom"
+            ? customFreq.trim()
+            : freq === "everyX"
+              ? `every:${intervalDays}`
+              : freq,
         timeHHmm: times[0],
         times,
         timeOfDayISO: iso,
         note: note.trim() || undefined,
+        kind,
+        asNeeded,
+        endDate: asNeeded ? "" : endDate ?? "",
+        weekdays: !asNeeded && perDay ? weekdays : [],
+        followUp: !asNeeded && !supplement && followUp,
       });
-      await scheduleMedReminder(updated);
+      await rescheduleAllReminders(await store.meds.list());
       haptic.success();
       // Pop back to the detail screen (it refreshes in place on focus).
       // Replacing used to leave a second copy of the detail screen underneath.
@@ -148,7 +188,7 @@ export default function MedicationEdit() {
       <LightBackground>
         <SafeAreaView style={{ flex: 1 }} edges={["top", "left", "right"]}>
           <View style={{ paddingHorizontal: 24, paddingTop: 8 }}>
-            <NavHeader title="Edit medication" onBack={() => router.back()} />
+            <NavHeader title={supplement ? "Edit supplement" : "Edit medication"} onBack={() => router.back()} />
             <View style={{ gap: 16, marginTop: 8 }}>
               {[0, 1].map((i) => (
                 <View key={i} style={{ gap: 7 }}>
@@ -183,14 +223,32 @@ export default function MedicationEdit() {
             showsVerticalScrollIndicator={false}
             keyboardShouldPersistTaps="handled"
           >
-            <NavHeader title="Edit medication" onBack={() => router.back()} />
+            <NavHeader title={supplement ? "Edit supplement" : "Edit medication"} onBack={() => router.back()} />
 
             <Animated.View entering={FadeIn.duration(220)} style={{ gap: 16, marginTop: 8 }}>
+              <KindPicker value={kind} onChange={edited(setKind)} />
+              {loadedKind === "medication" && supplement ? (
+                <Animated.Text
+                  entering={fieldIn}
+                  exiting={fieldOut}
+                  accessibilityLiveRegion="polite"
+                  style={{
+                    fontFamily: font.regular,
+                    fontSize: 13,
+                    lineHeight: 18,
+                    color: color.danger,
+                    marginTop: -6,
+                  }}
+                >
+                  This turns off overdue alerts and the follow-up nudge for this item. Keep it as a Medication if
+                  it&apos;s prescribed.
+                </Animated.Text>
+              ) : null}
               <Field
-                label="Medication name"
+                label={supplement ? "Supplement name" : "Medication name"}
                 value={name}
                 onChangeText={edited(setName)}
-                placeholder="e.g. Metformin"
+                placeholder={supplement ? "e.g. Vitamin D3, Fish oil" : "e.g. Metformin"}
                 autoCapitalize="words"
                 autoCorrect={false}
                 inputRef={nameRef}
@@ -199,14 +257,17 @@ export default function MedicationEdit() {
                 onSubmitEditing={() => doseRef.current?.focus()}
               />
               <Field
-                label="Dosage"
+                label={supplement ? "Amount (optional)" : "Dosage"}
                 value={dose}
                 onChangeText={edited(setDose)}
-                placeholder="e.g. 500 mg, 1 tablet"
+                placeholder={supplement ? "e.g. 2 softgels, 5 g" : "e.g. 500 mg, 1 tablet"}
                 autoCorrect={false}
                 inputRef={doseRef}
                 returnKeyType="done"
               />
+              <AsNeededPicker value={asNeeded} onChange={edited(setAsNeeded)} />
+              {asNeeded ? null : (
+              <Animated.View entering={fieldIn} exiting={fieldOut} layout={layout} style={{ gap: 16 }}>
               <View>
                 <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray, marginBottom: 7 }}>
                   Frequency
@@ -236,6 +297,29 @@ export default function MedicationEdit() {
                 </Text>
                 <DoseTimes freq={freq} times={times} onChange={edited(setTimes)} />
               </Animated.View>
+
+              {perDay ? (
+                <Animated.View layout={layout} entering={fieldIn} exiting={fieldOut}>
+                  <WeekdayPicker value={weekdays} onChange={edited(setWeekdays)} />
+                </Animated.View>
+              ) : null}
+
+              <Animated.View layout={layout}>
+                <CourseField
+                  endDate={endDate}
+                  onChange={edited(setEndDate)}
+                  open={courseOpen}
+                  onOpen={() => setCourseOpen(true)}
+                />
+              </Animated.View>
+
+              {supplement ? null : (
+                <Animated.View layout={layout} entering={fieldIn} exiting={fieldOut}>
+                  <FollowUpToggle value={followUp} onChange={edited(setFollowUp)} />
+                </Animated.View>
+              )}
+              </Animated.View>
+              )}
 
               <Animated.View layout={layout}>
                 <Field
@@ -273,7 +357,7 @@ export default function MedicationEdit() {
                   leftIcon={<Icon name="Trash2" size={18} color={color.danger} />}
                   style={{ marginTop: 4 }}
                 >
-                  Delete medication
+                  {supplement ? "Delete supplement" : "Delete medication"}
                 </Button>
               </Animated.View>
             </Animated.View>

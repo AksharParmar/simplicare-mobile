@@ -12,6 +12,10 @@ export const color = {
   surface: "#FFFFFF",
   danger: "#C0492F",
 
+  // Supplements: a warm honey tone so they read apart from teal medications.
+  honey: "#9A6B12",
+  honeyPale: "#FBF1D6",
+
   hairline: "rgba(0,0,0,0.07)",
   inputBorder: "#D3D1C7",
 

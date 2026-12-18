@@ -11,7 +11,10 @@ function medsPayload(meds: Medication[]) {
     name: m.name,
     dosage: m.dosage,
     frequency: m.freq,
-    times: m.times,
+    times: m.asNeeded ? [] : m.times,
+    kind: m.kind,
+    asNeeded: m.asNeeded,
+    endDate: m.endDate,
   }));
 }
 

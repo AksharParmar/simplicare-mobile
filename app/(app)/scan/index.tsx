@@ -17,6 +17,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../../../lib/auth-context";
+import { AiConsentSheet } from "../../../src/components/feature/AiConsentSheet";
 import { CloudGate } from "../../../src/components/feature/CloudGate";
 import { VerifyEmailGate } from "../../../src/components/feature/VerifyEmailGate";
 import { LightBackground } from "../../../src/components/layout/LightBackground";
@@ -26,6 +27,13 @@ import { Icon } from "../../../src/components/primitives/Icon";
 import { Pill } from "../../../src/components/primitives/Pill";
 import { usePressScale } from "../../../src/hooks/usePressScale";
 import { color, font } from "../../../src/theme/tokens";
+import {
+  type AiConsent,
+  getAiConsent,
+  peekAiConsent,
+  setAiConsent,
+  subscribeAiConsent,
+} from "../../../src/utils/ai-consent";
 import { haptic } from "../../../src/utils/haptics";
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
@@ -92,6 +100,21 @@ export default function ScanScreen() {
   const reduceMotion = useReducedMotion();
   const shutterPress = usePressScale(0.92);
 
+  // The label photo goes to the AI, so nothing is captured or uploaded until
+  // the user allows it (App Store 5.1.2(i)).
+  const [consent, setConsent] = useState<AiConsent | undefined>(peekAiConsent);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const pendingRef = useRef<"capture" | "upload" | null>(null);
+  // Set on "Allow"; runs once the sheet has fully closed (the photo picker
+  // can't present over a dismissing Modal on iOS).
+  const allowedActionRef = useRef<"capture" | "upload" | null>(null);
+  useEffect(() => {
+    getAiConsent()
+      .then(setConsent)
+      .catch(() => setConsent("unset"));
+    return subscribeAiConsent(setConsent);
+  }, []);
+
   // The frame slowly "breathes" so the viewfinder reads as live and waiting.
   // An infinite loop is exactly what Reduce Motion asks us not to do, so it
   // stays still there.
@@ -119,7 +142,47 @@ export default function ScanScreen() {
   const flash = useSharedValue(0);
   const flashStyle = useAnimatedStyle(() => ({ opacity: flash.value }));
 
+  // True when the action may go ahead now; otherwise opens the consent sheet
+  // and remembers the action for "Allow".
+  const ensureConsent = async (action: "capture" | "upload") => {
+    const current = consent ?? (await getAiConsent().catch(() => "unset" as const));
+    if (current === "granted") return true;
+    pendingRef.current = action;
+    setConsentOpen(true);
+    return false;
+  };
+
+  const allowAi = () => {
+    setConsentOpen(false);
+    setAiConsent(true).catch(() => {});
+    allowedActionRef.current = pendingRef.current;
+    pendingRef.current = null;
+  };
+
+  const onConsentHidden = () => {
+    const action = allowedActionRef.current;
+    allowedActionRef.current = null;
+    if (action === "capture") capture();
+    else if (action === "upload") upload();
+  };
+
+  const declineAi = () => {
+    setConsentOpen(false);
+    pendingRef.current = null;
+    setAiConsent(false).catch(() => {});
+  };
+
+  const closeConsent = () => {
+    setConsentOpen(false);
+    pendingRef.current = null;
+  };
+
   const onCapture = async () => {
+    if (!cameraRef.current || capturing) return;
+    if (await ensureConsent("capture")) capture();
+  };
+
+  const capture = async () => {
     if (!cameraRef.current || capturing) return;
     haptic.medium();
     flash.set(
@@ -143,6 +206,10 @@ export default function ScanScreen() {
   };
 
   const onUpload = async () => {
+    if (await ensureConsent("upload")) upload();
+  };
+
+  const upload = async () => {
     haptic.light();
     // System photo picker — no library permission needed.
     const res = await ImagePicker.launchImageLibraryAsync({
@@ -277,6 +344,20 @@ export default function ScanScreen() {
       {/* Bottom controls — the screen is a full-screen push with no tab bar,
           so the shutter sits just above the home indicator, in thumb reach. */}
       <View style={[styles.bottomBar, { paddingBottom: Math.max(insets.bottom, 12) + 28 }]}>
+        {consent === "declined" ? (
+          <Pressable
+            onPress={() => setConsentOpen(true)}
+            hitSlop={8}
+            accessibilityRole="button"
+            accessibilityLabel="AI sharing is off. Review your choice."
+            style={styles.consentNote}
+          >
+            <Icon name="Shield" size={13} color="rgba(255,255,255,0.8)" />
+            <Text style={styles.consentNoteText}>
+              AI sharing is off, so photos aren’t sent. <Text style={{ color: color.sage }}>Review</Text>
+            </Text>
+          </Pressable>
+        ) : null}
         <View style={styles.controlsRow}>
           <Pressable onPress={onUpload} hitSlop={8} style={styles.sideControl}>
             <View style={styles.iconButton}>
@@ -305,6 +386,15 @@ export default function ScanScreen() {
       <Animated.View
         pointerEvents="none"
         style={[StyleSheet.absoluteFill, { backgroundColor: "#fff" }, flashStyle]}
+      />
+
+      <AiConsentSheet
+        visible={consentOpen}
+        purpose="scan"
+        onAllow={allowAi}
+        onDecline={declineAi}
+        onClose={closeConsent}
+        onHidden={onConsentHidden}
       />
     </View>
   );
@@ -376,6 +466,22 @@ const styles = StyleSheet.create({
     height: 56,
     borderRadius: 28,
     backgroundColor: "#fff",
+  },
+  consentNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "center",
+    gap: 6,
+    marginBottom: 18,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 999,
+    backgroundColor: "rgba(0,0,0,0.45)",
+  },
+  consentNoteText: {
+    fontFamily: font.regular,
+    fontSize: 12,
+    color: "rgba(255,255,255,0.85)",
   },
   smallLabel: {
     fontFamily: font.medium,

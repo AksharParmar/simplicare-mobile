@@ -208,9 +208,9 @@ export default function MedicationDetail() {
                   }}
                   onPressIn={editPress.onPressIn}
                   onPressOut={editPress.onPressOut}
-                  hitSlop={8}
+                  hitSlop={12}
                   accessibilityRole="button"
-                  accessibilityLabel="Edit medication"
+                  accessibilityLabel={med.kind === "supplement" ? "Edit supplement" : "Edit medication"}
                 >
                   <Icon name="Pencil" size={20} color={color.teal} />
                 </Pressable>
@@ -234,7 +234,10 @@ export default function MedicationDetail() {
             >
               <Icon name="Pill" size={26} color={color.teal} strokeWidth={1.8} />
             </View>
+            {/* The icon doesn't say which kind this is, so the heading does. */}
             <Text
+              accessibilityRole="header"
+              accessibilityLabel={`${med.name}${med.kind === "supplement" ? ", supplement" : ""}${med.asNeeded ? ", as needed" : ""}`}
               style={{
                 fontFamily: font.serif,
                 fontSize: 34,
@@ -275,7 +278,12 @@ export default function MedicationDetail() {
               </Text>
             </View>
             <MiniGraph days={week.marks} />
-            <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 8 }}>
+            {/* Day letters are covered by the graph's spoken summary. */}
+            <View
+              style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 8 }}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
               {WEEK_LABELS.map((d, i) => (
                 <Text
                   key={i}

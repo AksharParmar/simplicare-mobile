@@ -121,7 +121,7 @@ async function listAll<T extends Models.Document>(collectionId: string, queries:
 export type MedicationDoc = Models.Document & {
   userId: string;
   name: string;
-  dosage: string;
+  dosage: string | null;
   frequency: string;
   timeOfDayISO: string;
   timeHHmm: string;
@@ -129,6 +129,13 @@ export type MedicationDoc = Models.Document & {
   createdAt: string;
   note?: string;
   notify?: boolean;
+  // Personalization fields (scripts/appwrite/personalization-v1.sh). All
+  // optional: older documents don't have them.
+  kind?: "medication" | "supplement" | null;
+  asNeeded?: boolean | null;
+  endDate?: string | null;
+  weekdays?: number[] | null;
+  followUp?: boolean | null;
 };
 
 export const medsApi = {
@@ -142,6 +149,11 @@ export const medsApi = {
     times?: string[];
     note?: string;
     notify?: boolean;
+    kind?: "medication" | "supplement";
+    asNeeded?: boolean;
+    endDate?: string;
+    weekdays?: number[];
+    followUp?: boolean;
     // Only set when migrating an existing med, so interval meds keep their
     // original cycle anchor. New meds use the current time.
     createdAt?: string;
@@ -162,6 +174,11 @@ export const medsApi = {
     if (input.times !== undefined) payload.times = input.times;
     if (input.note !== undefined) payload.note = input.note;
     if (input.notify !== undefined) payload.notify = input.notify;
+    if (input.kind !== undefined) payload.kind = input.kind;
+    if (input.asNeeded !== undefined) payload.asNeeded = input.asNeeded;
+    if (input.endDate) payload.endDate = input.endDate;
+    if (input.weekdays?.length) payload.weekdays = input.weekdays;
+    if (input.followUp !== undefined) payload.followUp = input.followUp;
 
     return (await database.createDocument<MedicationDoc>(
       config.db,

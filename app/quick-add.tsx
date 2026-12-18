@@ -1,7 +1,8 @@
 // Transparent '+' modal — manual add, as a floating bottom sheet.
 import { BlurView } from "expo-blur";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
+  AccessibilityInfo,
   KeyboardAvoidingView,
   Platform,
   Pressable,
@@ -17,16 +18,28 @@ import { GestureDetector } from "react-native-gesture-handler";
 import Animated, { FadeIn, FadeOut, LinearTransition } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAuth } from "../lib/auth-context";
-import { scheduleMedReminder } from "../lib/notifications";
+import { rescheduleAllReminders } from "../lib/notifications";
 import { useStore } from "../lib/store";
 import { DoseTimes } from "../src/components/feature/DoseTimes";
 import { type Freq, FrequencyPicker } from "../src/components/feature/FrequencyPicker";
 import { IntervalDaysField } from "../src/components/feature/IntervalDaysField";
+import { KindPicker } from "../src/components/feature/KindPicker";
+import {
+  AsNeededPicker,
+  CourseField,
+  FollowUpToggle,
+  WeekdayPicker,
+  looksLikeCourse,
+  Suggestion,
+} from "../src/components/feature/ScheduleFields";
 import { AnimatedModal, type CloseModal, SheetGrabber } from "../src/components/layout/AnimatedModal";
 import { Button } from "../src/components/primitives/Button";
 import { Field } from "../src/components/primitives/Field";
 import { Icon } from "../src/components/primitives/Icon";
+import { useFocusPref } from "../src/hooks/useFocusPref";
 import { color, font, shadow } from "../src/theme/tokens";
+import { defaultKindFor, type ItemKind } from "../src/utils/item-kind";
+import { getFollowUpDefault, setFocus } from "../src/utils/profile-prefs";
 import { haptic } from "../src/utils/haptics";
 import { hasDuplicateTimes, nextOccurrenceISO, resizeTimesForFreq } from "../src/utils/time";
 
@@ -43,6 +56,9 @@ export default function QuickAdd() {
   const maxSheetH = windowH - insets.top - 12 - bottomGap;
   const { user } = useAuth();
   const store = useStore();
+  const focus = useFocusPref();
+  const [kind, setKind] = useState<ItemKind>(() => defaultKindFor(focus));
+  const supplement = kind === "supplement";
   const [name, setName] = useState("");
   const [dose, setDose] = useState("");
   const [freq, setFreq] = useState<Freq>("once");
@@ -50,6 +66,21 @@ export default function QuickAdd() {
   const [intervalDays, setIntervalDays] = useState(2);
   const [times, setTimes] = useState<string[]>(["08:00"]);
   const [note, setNote] = useState("");
+  const [asNeeded, setAsNeeded] = useState(false);
+  const [endDate, setEndDate] = useState<string | undefined>();
+  const [courseOpen, setCourseOpen] = useState(false);
+  const [weekdays, setWeekdays] = useState<number[]>([]);
+  const [followUp, setFollowUp] = useState(true);
+  useEffect(() => {
+    getFollowUpDefault().then(setFollowUp);
+  }, []);
+  const perDay = freq === "once" || freq === "twice" || freq === "thrice";
+  // Suggestions are offered once per sheet and only ever applied on a tap.
+  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const dismiss = (id: string) => setDismissed((prev) => new Set(prev).add(id));
+  const suggestCourse =
+    !supplement && !asNeeded && !endDate && !courseOpen && !dismissed.has("course") && looksLikeCourse(name);
+  const suggestBoth = focus === "supplements" && !supplement && !dismissed.has("both");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const scrollRef = useRef<ScrollViewInstance>(null);
@@ -71,21 +102,26 @@ export default function QuickAdd() {
   const fail = (msg: string) => {
     haptic.error();
     setError(msg);
+    // iOS ignores live regions; speak the error so VoiceOver users hear it.
+    AccessibilityInfo.announceForAccessibility(msg);
   };
 
   const onSave = async (close: CloseModal) => {
     setError(null);
     if (!user) return fail("You must be signed in.");
-    if (!name.trim() || !dose.trim()) {
+    // Supplements can skip the amount ("Vitamin D3" is enough to remind on).
+    if (!name.trim() || (!supplement && !dose.trim())) {
       // Bring the first empty field back into view.
       scrollRef.current?.scrollTo({ y: 0, animated: true });
       (name.trim() ? doseRef : nameRef).current?.focus();
-      return fail("Name and dosage are required.");
+      return fail(supplement ? "Give the supplement a name." : "Name and dosage are required.");
     }
-    if (freq === "custom" && !customFreq.trim()) return fail("Describe the custom frequency.");
-    if (times.some((t) => nextOccurrenceISO(t) === null))
-      return fail("Please set a valid time for each dose.");
-    if (hasDuplicateTimes(times)) return fail("Two doses are set to the same time.");
+    if (!asNeeded) {
+      if (freq === "custom" && !customFreq.trim()) return fail("Describe the custom frequency.");
+      if (times.some((t) => nextOccurrenceISO(t) === null))
+        return fail("Please set a valid time for each dose.");
+      if (hasDuplicateTimes(times)) return fail("Two doses are set to the same time.");
+    }
     const iso = nextOccurrenceISO(times[0])!;
 
     setSaving(true);
@@ -93,14 +129,24 @@ export default function QuickAdd() {
       const created = await store.meds.create({
         name: name.trim(),
         dosage: dose.trim(),
-        frequency:
-          freq === "custom" ? customFreq.trim() : freq === "everyX" ? `every:${intervalDays}` : freq,
+        frequency: asNeeded
+          ? "prn"
+          : freq === "custom"
+            ? customFreq.trim()
+            : freq === "everyX"
+              ? `every:${intervalDays}`
+              : freq,
         timeHHmm: times[0],
         times,
         timeOfDayISO: iso,
         note: note.trim() || undefined,
+        kind,
+        asNeeded,
+        endDate: asNeeded ? undefined : endDate,
+        weekdays: !asNeeded && perDay && weekdays.length ? weekdays : undefined,
+        followUp: !asNeeded && !supplement && followUp,
       });
-      await scheduleMedReminder(created);
+      await rescheduleAllReminders(await store.meds.list());
       haptic.success();
       setSaving(false);
       close();
@@ -138,10 +184,12 @@ export default function QuickAdd() {
               <View>
                 <SheetGrabber />
                 <View style={styles.cardHeader}>
-                  <Text style={styles.title}>Add a medication</Text>
+                  <Text accessibilityRole="header" style={styles.title}>
+                    {supplement ? "Add a supplement" : "Add a medication"}
+                  </Text>
                   <Pressable
                     onPress={() => close()}
-                    hitSlop={10}
+                    hitSlop={12}
                     accessibilityRole="button"
                     accessibilityLabel="Close"
                   >
@@ -160,11 +208,18 @@ export default function QuickAdd() {
               contentContainerStyle={{ paddingBottom: 12 }}
             >
               <View style={{ gap: 14 }}>
+                <KindPicker
+                  value={kind}
+                  onChange={(k) => {
+                    setKind(k);
+                    setError(null);
+                  }}
+                />
                 <Field
-                  label="Medication name"
+                  label={supplement ? "Supplement name" : "Medication name"}
                   value={name}
                   onChangeText={edited(setName)}
-                  placeholder="e.g. Metformin"
+                  placeholder={supplement ? "e.g. Vitamin D3, Fish oil" : "e.g. Metformin"}
                   autoCapitalize="words"
                   autoCorrect={false}
                   inputRef={nameRef}
@@ -173,15 +228,50 @@ export default function QuickAdd() {
                   onSubmitEditing={() => doseRef.current?.focus()}
                 />
                 <Field
-                  label="Dosage"
+                  label={supplement ? "Amount (optional)" : "Dosage"}
                   value={dose}
                   onChangeText={edited(setDose)}
-                  placeholder="e.g. 500 mg, 1 tablet"
+                  placeholder={supplement ? "e.g. 2 softgels, 5 g" : "e.g. 500 mg, 1 tablet"}
                   autoCorrect={false}
                   inputRef={doseRef}
                   returnKeyType="done"
                 />
 
+                {suggestBoth ? (
+                  <Suggestion
+                    icon="SlidersHorizontal"
+                    text="You're set up for supplements. Switch to Both so medications get their own labels and come first on Home?"
+                    action="Switch to Both"
+                    onAction={() => {
+                      setFocus("both");
+                      dismiss("both");
+                    }}
+                    onDismiss={() => dismiss("both")}
+                  />
+                ) : null}
+
+                {suggestCourse ? (
+                  <Suggestion
+                    icon="Calendar"
+                    text={`${name.trim()} is often taken for a set number of days. Add an end date so reminders stop when the course does?`}
+                    action="Add an end date"
+                    onAction={() => setCourseOpen(true)}
+                    onDismiss={() => dismiss("course")}
+                  />
+                ) : null}
+
+                <Animated.View layout={layout}>
+                  <AsNeededPicker
+                    value={asNeeded}
+                    onChange={(v) => {
+                      setAsNeeded(v);
+                      setError(null);
+                    }}
+                  />
+                </Animated.View>
+
+                {asNeeded ? null : (
+                <Animated.View layout={layout} entering={fieldIn} exiting={fieldOut} style={{ gap: 14 }}>
                 <View>
                   <Text style={styles.label}>Frequency</Text>
                   <FrequencyPicker value={freq} onChange={onChangeFreq} />
@@ -209,12 +299,35 @@ export default function QuickAdd() {
                   <DoseTimes freq={freq} times={times} onChange={edited(setTimes)} />
                 </Animated.View>
 
+                {perDay ? (
+                  <Animated.View layout={layout} entering={fieldIn} exiting={fieldOut}>
+                    <WeekdayPicker value={weekdays} onChange={setWeekdays} />
+                  </Animated.View>
+                ) : null}
+
+                <Animated.View layout={layout}>
+                  <CourseField
+                    endDate={endDate}
+                    onChange={setEndDate}
+                    open={courseOpen}
+                    onOpen={() => setCourseOpen(true)}
+                  />
+                </Animated.View>
+
+                {supplement ? null : (
+                  <Animated.View layout={layout} entering={fieldIn} exiting={fieldOut}>
+                    <FollowUpToggle value={followUp} onChange={setFollowUp} />
+                  </Animated.View>
+                )}
+                </Animated.View>
+                )}
+
                 <Animated.View layout={layout}>
                   <Field
                     label="Special instructions"
                     value={note}
                     onChangeText={edited(setNote)}
-                    placeholder="e.g. Take with food, avoid alcohol"
+                    placeholder={supplement ? "e.g. With breakfast" : "e.g. Take with food, avoid alcohol"}
                     multiline
                     autoCapitalize="sentences"
                   />
@@ -237,7 +350,7 @@ export default function QuickAdd() {
                 </Animated.Text>
               ) : null}
               <Button onPress={() => onSave(close)} loading={saving} haptic={null}>
-                Add medication
+                {supplement ? "Add supplement" : "Add medication"}
               </Button>
             </View>
           </View>

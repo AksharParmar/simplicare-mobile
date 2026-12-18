@@ -6,13 +6,19 @@ function fromDoc(d: MedicationDoc): RawMed {
     id: d.$id,
     userId: d.userId,
     name: d.name,
-    dosage: d.dosage,
+    // Optional since supplements can skip it; Appwrite returns null for "".
+    dosage: d.dosage ?? "",
     frequency: d.frequency,
     timeHHmm: d.timeHHmm,
     times: d.times,
     timeOfDayISO: d.timeOfDayISO,
     note: d.note,
     notify: d.notify,
+    kind: d.kind ?? undefined,
+    asNeeded: d.asNeeded ?? undefined,
+    endDate: d.endDate || undefined,
+    weekdays: d.weekdays?.length ? d.weekdays : undefined,
+    followUp: d.followUp ?? undefined,
     createdAt: d.createdAt ?? d.$createdAt,
   };
 }
@@ -32,8 +38,9 @@ export function createCloudStore(userId: string): Store {
         const doc = await medsApi.create({ userId, ...input });
         return fromDoc(doc);
       },
-      async update(id, patch) {
-        const doc = await medsApi.update(id, patch);
+      async update(id, { endDate, ...patch }) {
+        // "" clears an end date; Appwrite clears an optional field with null.
+        const doc = await medsApi.update(id, endDate === undefined ? patch : { ...patch, endDate: endDate || null });
         return fromDoc(doc);
       },
       async remove(id) {

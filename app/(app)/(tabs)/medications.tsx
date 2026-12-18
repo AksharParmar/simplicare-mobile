@@ -23,7 +23,7 @@ import Animated, {
 } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { type Medication, sortByTime, toMedication } from "../../../lib/api/medications";
+import { courseProgress, type Medication, sortByTime, toMedication } from "../../../lib/api/medications";
 import { useAuth } from "../../../lib/auth-context";
 import { useStore } from "../../../lib/store";
 import { MedCalendar } from "../../../src/components/feature/MedCalendar";
@@ -33,10 +33,12 @@ import { Icon } from "../../../src/components/primitives/Icon";
 import { Segmented } from "../../../src/components/primitives/Segmented";
 import { SectionLabel } from "../../../src/components/primitives/SectionLabel";
 import { Wordmark } from "../../../src/components/primitives/Wordmark";
+import { useFocusPref } from "../../../src/hooks/useFocusPref";
 import { usePressScale } from "../../../src/hooks/usePressScale";
 import { pressScale } from "../../../src/theme/motion";
 import { color, font } from "../../../src/theme/tokens";
 import { haptic } from "../../../src/utils/haptics";
+import { focusCopy, KIND_ICON, KIND_TINT } from "../../../src/utils/item-kind";
 import {
   type CalendarRange,
   type CalendarStyle,
@@ -110,6 +112,8 @@ function SwipeRow({
       <Pressable
         onPress={onOpen}
         accessibilityRole="button"
+        accessibilityLabel={rowLabel(med)}
+        accessibilityHint="Opens details"
         // Swiping isn't discoverable with a screen reader; offer Delete as an action.
         accessibilityActions={[{ name: "delete", label: "Delete" }]}
         onAccessibilityAction={(e) => {
@@ -121,28 +125,54 @@ function SwipeRow({
           { backgroundColor: pressed ? color.pale : color.surface },
         ]}
       >
-        <View style={styles.rowIcon}>
-          <Icon name="Pill" size={20} color={color.teal} strokeWidth={1.8} />
+        {/* Kind icon is colour + shape only; the row label says it in words. */}
+        <View style={[styles.rowIcon, { backgroundColor: KIND_TINT[med.kind].bg }]}>
+          <Icon name={KIND_ICON[med.kind]} size={20} color={KIND_TINT[med.kind].fg} strokeWidth={1.8} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={{ fontFamily: font.medium, fontSize: 16, color: color.ink }} numberOfLines={1}>
+          <Text style={{ fontFamily: font.medium, fontSize: 16, color: color.ink }} numberOfLines={2}>
             {med.name}
           </Text>
-          <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray }} numberOfLines={1}>
-            {med.dose} · {med.freq}
+          <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray }}>
+            {med.dose ? `${med.dose} · ${med.freq}` : med.freq}
+            {courseLabel(med)}
           </Text>
         </View>
-        <Text style={{ fontFamily: font.medium, fontSize: 13, color: color.forest }}>{med.time}</Text>
+        <Text style={{ fontFamily: font.medium, fontSize: 13, color: color.forest }}>
+          {med.asNeeded ? "" : med.time}
+        </Text>
         <Icon name="ChevronRight" size={18} color="#C9C8C2" />
       </Pressable>
     </ReanimatedSwipeable>
   );
 }
 
+// Spoken summary of a row: the kind (shown only as an icon) and every detail.
+function rowLabel(med: Medication): string {
+  const parts = [
+    med.name,
+    med.kind === "supplement" ? "supplement" : "",
+    med.dose,
+    med.freq.replace("×", " times"),
+    courseLabel(med).replace(" · ", ""),
+    med.asNeeded ? "" : med.time,
+  ];
+  return parts.filter(Boolean).join(", ");
+}
+
+function courseLabel(med: Medication): string {
+  const c = courseProgress(med);
+  if (!c) return "";
+  if (c.done) return " · Course finished";
+  return c.daysLeft === 0 ? " · Last day" : ` · ${c.daysLeft} day${c.daysLeft === 1 ? "" : "s"} left`;
+}
+
 export default function MedicationsScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const store = useStore();
+  const focus = useFocusPref();
+  const copy = focusCopy(focus);
 
   const [meds, setMeds] = useState<Medication[]>([]);
   // `loaded` gates the first paint; `refreshing` is only for a user's pull, so
@@ -196,6 +226,10 @@ export default function MedicationsScreen() {
     );
 
   const isEmpty = meds.length === 0;
+  // The filter only appears once both kinds are in the list.
+  const [filter, setFilter] = useState<"all" | "medication" | "supplement">("all");
+  const hasBoth = meds.some((m) => m.kind === "supplement") && meds.some((m) => m.kind === "medication");
+  const shown = hasBoth && filter !== "all" ? meds.filter((m) => m.kind === filter) : meds;
 
   return (
     <LightBackground>
@@ -221,7 +255,7 @@ export default function MedicationsScreen() {
                 onPressOut={addPress.onPressOut}
                 hitSlop={6}
                 accessibilityRole="button"
-                accessibilityLabel="Add a medication"
+                accessibilityLabel={copy.addCta}
                 style={styles.addBtn}
               >
                 <Icon name="Plus" size={20} color="#fff" strokeWidth={2.4} />
@@ -229,7 +263,7 @@ export default function MedicationsScreen() {
             </Animated.View>
           </View>
 
-          <Text style={styles.title}>My medications</Text>
+          <Text style={styles.title}>{copy.listTitle}</Text>
 
           {/* List / Calendar toggle */}
           <Segmented
@@ -245,19 +279,68 @@ export default function MedicationsScreen() {
           {!loaded ? null : tab === "list" ? (
             isEmpty ? (
               <Animated.View key="empty" entering={FadeIn.duration(240)}>
-                <ListEmpty onAdd={() => router.push("/quick-add" as never)} />
+                <ListEmpty
+                  title={focus === "supplements" ? "No supplements yet." : "No medications yet."}
+                  addLabel={copy.addCta}
+                  onAdd={() => router.push("/quick-add" as never)}
+                />
               </Animated.View>
             ) : (
               // Keyed per tab so switching List ↔ Calendar cross-fades.
               <Animated.View key="list" entering={FadeInDown.duration(260)} style={{ marginTop: 18 }}>
-                {GROUPS.map((g) => {
-                  const items = meds.filter((m) => m.group === g);
+                {hasBoth ? (
+                  <View style={styles.filters}>
+                    {(
+                      [
+                        { value: "all", label: "All" },
+                        { value: "medication", label: "Medications" },
+                        { value: "supplement", label: "Supplements" },
+                      ] as const
+                    ).map((f) => {
+                      const on = filter === f.value;
+                      const supp = f.value === "supplement";
+                      return (
+                        <Pressable
+                          key={f.value}
+                          onPress={() => {
+                            haptic.selection();
+                            setFilter(f.value);
+                          }}
+                          hitSlop={{ top: 6, bottom: 6 }}
+                          accessibilityRole="button"
+                          accessibilityState={{ selected: on }}
+                          style={[
+                            styles.filterChip,
+                            on && { backgroundColor: supp ? color.honey : color.forest, borderColor: "transparent" },
+                          ]}
+                        >
+                          {f.value !== "all" ? (
+                            <Icon
+                              name={KIND_ICON[f.value]}
+                              size={13}
+                              color={on ? "#fff" : KIND_TINT[f.value].fg}
+                              strokeWidth={2}
+                            />
+                          ) : null}
+                          <Text style={[styles.filterText, on && { color: "#fff" }]}>{f.label}</Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
+                {[...GROUPS, "As needed" as const].map((g) => {
+                  const items = shown.filter((m) => (g === "As needed" ? m.asNeeded : !m.asNeeded && m.group === g));
                   if (!items.length) return null;
                   return (
                     <View key={g}>
                       <SectionLabel
                         leftIcon={
-                          <Icon name={bucketIcon(g)} size={13} color={color.gray} strokeWidth={1.8} />
+                          <Icon
+                            name={g === "As needed" ? "Plus" : bucketIcon(g)}
+                            size={13}
+                            color={color.gray}
+                            strokeWidth={1.8}
+                          />
                         }
                         style={{ paddingTop: 14 }}
                       >
@@ -278,7 +361,7 @@ export default function MedicationsScreen() {
                   );
                 })}
 
-                <Text style={styles.swipeHint}>Swipe a medication left to delete it.</Text>
+                <Text style={styles.swipeHint}>Swipe an item left to delete it.</Text>
 
                 <Button
                   variant="ghost"
@@ -286,7 +369,7 @@ export default function MedicationsScreen() {
                   leftIcon={<Icon name="Plus" size={18} color={color.teal} />}
                   style={{ marginTop: 16 }}
                 >
-                  Add medication
+                  {copy.addCta}
                 </Button>
               </Animated.View>
             )
@@ -312,14 +395,14 @@ export default function MedicationsScreen() {
   );
 }
 
-function ListEmpty({ onAdd }: { onAdd: () => void }) {
+function ListEmpty({ title, addLabel, onAdd }: { title: string; addLabel: string; onAdd: () => void }) {
   return (
     <View style={{ alignItems: "center", paddingTop: 70, paddingHorizontal: 16 }}>
       <View style={styles.emptyIcon}>
         <Icon name="Pill" size={30} color={color.teal} strokeWidth={1.8} />
       </View>
       <Text style={{ fontFamily: font.serif, fontSize: 28, color: color.ink, textAlign: "center", marginTop: 14 }}>
-        No medications yet.
+        {title}
       </Text>
       <Text
         style={{
@@ -339,7 +422,7 @@ function ListEmpty({ onAdd }: { onAdd: () => void }) {
         leftIcon={<Icon name="Plus" size={18} color="#fff" />}
         style={{ marginTop: 22, minWidth: 220 }}
       >
-        Add medication
+        {addLabel}
       </Button>
     </View>
   );
@@ -375,6 +458,19 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     overflow: "hidden",
   },
+  filters: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 2 },
+  filterChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: color.inputBorder,
+    backgroundColor: color.surface,
+  },
+  filterText: { fontFamily: font.medium, fontSize: 13, color: color.ink },
   row: {
     flexDirection: "row",
     alignItems: "center",

@@ -5,14 +5,18 @@ import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
   cancelAllReminders,
+  getQuietHours,
   isRemindersEnabled,
   isShowMedNamesEnabled,
+  type QuietHoursPref,
+  setQuietHours,
   rescheduleAllReminders,
   requestPermissions,
   setRemindersEnabled,
   setShowMedNames,
 } from "../../lib/notifications";
 import { useStore } from "../../lib/store";
+import { TimePicker } from "../../src/components/feature/TimePicker";
 import { useToast } from "../../src/components/feature/Toast";
 import { LightBackground } from "../../src/components/layout/LightBackground";
 import { NavHeader } from "../../src/components/layout/NavHeader";
@@ -25,12 +29,14 @@ export default function RemindersScreen() {
   const store = useStore();
   const [enabled, setEnabled] = useState(true);
   const [showNames, setShowNamesState] = useState(false);
+  const [quiet, setQuiet] = useState<QuietHoursPref>({ enabled: false, start: "22:00", end: "07:00" });
   const toast = useToast();
 
   useFocusEffect(
     useCallback(() => {
       isRemindersEnabled().then(setEnabled);
       isShowMedNamesEnabled().then(setShowNamesState);
+      getQuietHours().then(setQuiet);
     }, [])
   );
 
@@ -61,6 +67,18 @@ export default function RemindersScreen() {
       await cancelAllReminders();
       setEnabled(false);
       toast("info", "Reminders off.");
+    }
+  };
+
+  // Quiet hours only change how reminders are delivered, so replan to apply.
+  const onChangeQuiet = async (next: QuietHoursPref) => {
+    setQuiet(next);
+    await setQuietHours(next);
+    if (!enabled) return;
+    try {
+      await rescheduleAllReminders(await store.meds.list());
+    } catch {
+      toast("error", "Couldn't update reminders.");
     }
   };
 
@@ -147,6 +165,31 @@ export default function RemindersScreen() {
             </View>
           </View>
 
+          <View style={[styles.card, { marginTop: 14 }]}>
+            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+              <View style={{ flex: 1, paddingRight: 12 }}>
+                <Text style={{ fontFamily: font.medium, fontSize: 16, color: color.ink }}>Quiet hours</Text>
+                <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray, marginTop: 2, lineHeight: 18 }}>
+                  Supplement reminders arrive silently and follow-ups are skipped. Medication reminders still
+                  ring.
+                </Text>
+              </View>
+              <Toggle value={quiet.enabled} onValueChange={(v) => onChangeQuiet({ ...quiet, enabled: v })} />
+            </View>
+            {quiet.enabled ? (
+              <View style={{ gap: 10, marginTop: 14 }}>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray }}>From</Text>
+                  <TimePicker label="Quiet hours start" value={quiet.start} onChange={(start) => onChangeQuiet({ ...quiet, start })} />
+                </View>
+                <View style={{ gap: 6 }}>
+                  <Text style={{ fontFamily: font.regular, fontSize: 13, color: color.gray }}>Until</Text>
+                  <TimePicker label="Quiet hours end" value={quiet.end} onChange={(end) => onChangeQuiet({ ...quiet, end })} />
+                </View>
+              </View>
+            ) : null}
+          </View>
+
           <View style={[styles.card, { marginTop: 14, flexDirection: "row", gap: 12 }]}>
             <View style={{ marginTop: 2 }}>
               <Icon name="Info" size={18} color={color.gray} />
@@ -160,7 +203,8 @@ export default function RemindersScreen() {
                 lineHeight: 19,
               }}
             >
-              Per-medication toggles, lead time, and quiet hours coming soon. For now this is a single global switch.
+              Reminders have Mark taken and Snooze buttons. Supplements due at the same time share one reminder.
+              Turn &quot;Remind me again&quot; on or off for each medication from its Edit screen.
             </Text>
           </View>
 
